@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace LinqContraband.Analyzers.LC049_DecimalMissingPrecision;
@@ -112,7 +113,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         {
             foreach (var member in current.GetMembers())
             {
-                if (member is IPropertySymbol property &&
+                if (member is IPropertySymbol { IsStatic: false } property &&
                     property.Type is INamedTypeSymbol namedType &&
                     namedType.IsDbSet() &&
                     namedType.TypeArguments.Length == 1 &&
@@ -184,10 +185,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     // nothing. Only an explicit OwnsOne/OwnsMany on THIS navigation
                     // bypasses the check — another navigation owning the same CLR
                     // type does not map a computed reference.
-                    if (!explicitlyMappedNavigation && !isCollection &&
-                        (property.SetMethod == null ||
-                         property.GetMethod == null ||
-                         property.GetMethod.DeclaredAccessibility != Accessibility.Public))
+                    if (!explicitlyMappedNavigation &&
+                        (property.GetMethod == null ||
+                         property.GetMethod.DeclaredAccessibility != Accessibility.Public ||
+                         (!isCollection && property.SetMethod == null)))
                         continue;
 
 
@@ -701,11 +702,22 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
             if (isColumn)
             {
-                foreach (var named in attribute.NamedArguments)
+                var hasTypeName = attribute.NamedArguments.Any(named => named.Key == "TypeName");
+                if (!hasTypeName && attributeClass.Name != "ColumnAttribute")
                 {
-                    if (named.Key == "TypeName")
-                        (facets ??= new List<string>()).Add("columntype");
+                    // A derived attribute may assign the inherited TypeName in its
+                    // constructor ([MoneyColumn] with TypeName = "decimal(18,4)").
+                    hasTypeName = attributeClass.InstanceConstructors
+                        .SelectMany(c => c.DeclaringSyntaxReferences)
+                        .Select(r => r.GetSyntax())
+                        .OfType<ConstructorDeclarationSyntax>()
+                        .SelectMany(c => c.DescendantNodes().OfType<AssignmentExpressionSyntax>())
+                        .Any(a => a.Left is MemberAccessExpressionSyntax { Name.Identifier.Text: "TypeName" } ||
+                                  a.Left is IdentifierNameSyntax { Identifier.Text: "TypeName" });
                 }
+
+                if (hasTypeName)
+                    (facets ??= new List<string>()).Add("columntype");
             }
         }
 

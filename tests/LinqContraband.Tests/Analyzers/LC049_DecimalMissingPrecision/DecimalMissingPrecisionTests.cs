@@ -6877,5 +6877,145 @@ namespace TestNamespace
 
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
+    [Fact]
+    public async Task TestCrime_DetachedViaLocalDoesNotShareBaseConfiguration_ShouldTrigger()
+    {
+        // var d = modelBuilder.Entity<Derived>(); d.HasBaseType(null) detaches
+        // through the local; Base.Price's configuration does not cover Derived.
+        var test = Usings + Mocks + @"
+        public DbSet<Base> Bases { get; set; }
+        public DbSet<Derived> Deriveds { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Base>().Property(b => b.Price).HasPrecision(18, 4);
+            var d = modelBuilder.Entity<Derived>();
+            d.HasBaseType(null);
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Derived : Base
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_MethodGroupCallbackOverride_ShouldNotTrigger()
+    {
+        // The concrete context's override of the virtual callback runs; the
+        // base implementation is empty.
+        var test = Usings + Mocks + @"
+    }
+
+    public abstract class BaseContext : DbContext
+    {
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>(ConfigureOrder);
+        }
+
+        protected virtual void ConfigureOrder(EntityTypeBuilder<Order> e)
+        {
+        }
+    }
+
+    public class DerivedContext : BaseContext
+    {
+        protected override void ConfigureOrder(EntityTypeBuilder<Order> e)
+        {
+            e.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_DerivedColumnAttributeConstructorTypeName_ShouldNotTrigger()
+    {
+        // The derived attribute's constructor assigns the inherited TypeName.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class MoneyColumnAttribute : ColumnAttribute
+    {
+        public MoneyColumnAttribute()
+        {
+            TypeName = ""decimal(18,4)"";
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        [MoneyColumn]
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_StaticDbSetNotDiscovered_ShouldNotTrigger()
+    {
+        // EF excludes static DbSet properties from entity discovery.
+        var test = Usings + Mocks + @"
+        public static DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_PrivateGetterCollectionNotMapped_ShouldNotTrigger()
+    {
+        // A private-get collection navigation is not discovered by convention.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public System.Collections.Generic.List<Money> Totals { private get; set; }
+    }
+
+    [Owned]
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 
 }

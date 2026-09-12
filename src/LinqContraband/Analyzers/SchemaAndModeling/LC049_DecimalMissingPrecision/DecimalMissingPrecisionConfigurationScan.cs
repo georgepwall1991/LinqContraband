@@ -388,6 +388,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         {
                             scan.DetachedEntities.Add(detached);
                         }
+                        else if (entityCall == null &&
+                                 ExtractRootIdentifier(invocation) is { } rootIdentifier &&
+                                 semanticModel.GetSymbolInfo(rootIdentifier, cancellationToken)
+                                     .Symbol is ILocalSymbol builderLocal &&
+                                 locals.ResolveLocal(builderLocal, invocation.SpanStart)
+                                     is { Kind: LocalKind.Entity, EntityType: { } detachedLocal })
+                        {
+                            // var d = modelBuilder.Entity<Derived>();
+                            // d.HasBaseType(null) — the local carries the entity.
+                            scan.DetachedEntities.Add(detachedLocal);
+                        }
                     }
 
                     break;
@@ -910,6 +921,22 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 continue;
             }
 
+            // A virtual callback dispatches to the concrete context's override;
+            // explicit base. calls keep the base implementation.
+            if (callback.IsVirtual && locals.DispatchType != null &&
+                expression is not MemberAccessExpressionSyntax
+                { Expression: BaseExpressionSyntax })
+            {
+                var overrideCandidate = callback;
+                while (overrideCandidate.OverriddenMethod != null)
+                    overrideCandidate = overrideCandidate.OverriddenMethod;
+
+                var dispatchOverride = FindOverrideOn(locals.DispatchType, overrideCandidate);
+                if (dispatchOverride != null &&
+                    dispatchOverride.DeclaringSyntaxReferences.Length > 0)
+                    callback = dispatchOverride;
+            }
+
             var key = (callback.OriginalDefinition, context.EntityType);
             if (!scan.VisitingHelpers.Add(key))
                 continue;
@@ -929,6 +956,30 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 scan.VisitingHelpers.Remove(key);
             }
         }
+    }
+
+    /// <summary>
+    /// Finds the override of <paramref name="baseMethod"/> declared on
+    /// <paramref name="type"/> or its bases, or null when the type does not
+    /// override it.
+    /// </summary>
+    private static IMethodSymbol? FindOverrideOn(INamedTypeSymbol type, IMethodSymbol baseMethod)
+    {
+        for (var current = type; current != null; current = current.BaseType)
+        {
+            foreach (var member in current.GetMembers(baseMethod.Name).OfType<IMethodSymbol>())
+            {
+                var root = member;
+                while (root.OverriddenMethod != null)
+                    root = root.OverriddenMethod;
+
+                if (SymbolEqualityComparer.Default.Equals(
+                        root.OriginalDefinition, baseMethod.OriginalDefinition))
+                    return member;
+            }
+        }
+
+        return null;
     }
 
     private static LambdaExpressionSyntax? FindStoredLambda(
@@ -1364,6 +1415,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             foreach (var candidate in scan.ModelEntities.Concat(
                          new[] { context.EntityType }))
             {
+                // A detached entity (HasBaseType(null)) shares no mapped
+                // property with its CLR base: removals stay on it alone.
+                if (scan.DetachedEntities.Contains(candidate) &&
+                    !SymbolEqualityComparer.Default.Equals(candidate, context.EntityType))
+                    continue;
+
                 if (!shared &&
                     !SymbolEqualityComparer.Default.Equals(candidate, context.EntityType))
                     continue;
