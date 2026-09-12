@@ -79,6 +79,12 @@ namespace Microsoft.EntityFrameworkCore
     public class ModelConfigurationBuilder
     {
         public PropertiesConfigurationBuilder<T> Properties<T>() => new PropertiesConfigurationBuilder<T>();
+        public PropertiesConfigurationBuilder<object> Properties(Type type) => new PropertiesConfigurationBuilder<object>();
+    }
+
+    public static class RelationalPropertyBuilderExtensions
+    {
+        public static PropertyBuilder HasColumnType(this PropertyBuilder builder, string typeName) => builder;
     }
 }
 
@@ -3209,6 +3215,151 @@ namespace NsB
         {
             Action<EntityTypeBuilder<Order>> configure = b => b.Property(o => o.Price).HasPrecision(18, 4);
             modelBuilder.Entity<Order>(configure);
+        }
+    }
+
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ConfigureConventionsNonGenericProperties_ShouldNotTrigger()
+    {
+        // Properties(typeof(decimal)) is the non-generic convention overload.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            configurationBuilder.Properties(typeof(decimal)).HavePrecision(18, 4);
+        }
+    }
+
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_OpenGenericConfigurationSkippedByAssemblyScan_ShouldTrigger()
+    {
+        // EF Core skips open generic IEntityTypeConfiguration types during
+        // ApplyConfigurationsFromAssembly; Order.Price stays unconfigured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfigurationsFromAssembly(typeof(MyDbContext).Assembly);
+        }
+    }
+
+" + OrderEntityMarked + @"
+
+    public class GenericOrderConfiguration<T> : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_LocalFunctionWithBuilderParameter_ShouldNotTrigger()
+    {
+        // An invoked local function configures the entity through its parameter.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            Configure(modelBuilder.Entity<Order>());
+
+            void Configure(EntityTypeBuilder<Order> builder)
+            {
+                builder.Property(o => o.Price).HasPrecision(18, 4);
+            }
+        }
+    }
+
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_LocalFunctionConfiguresWrongEntity_ShouldTrigger()
+    {
+        // The local function binds Invoice, not Order — Order.Price stays
+        // unconfigured and must not be hidden by an ambiguous same-name record.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            Configure(modelBuilder.Entity<Invoice>());
+
+            void Configure(EntityTypeBuilder<Invoice> builder)
+            {
+                builder.Property(i => i.Price).HasPrecision(18, 4);
+            }
+        }
+    }
+
+" + OrderEntityMarked + @"
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_ReassignedModelBuilderParameter_ShouldTrigger()
+    {
+        // Reassigning the parameter to a new ModelBuilder detaches it from the
+        // model being configured; the precision call configures nothing here.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder = new ModelBuilder();
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_StaticExtensionCall_ShouldNotTrigger()
+    {
+        // RelationalPropertyBuilderExtensions.HasColumnType(builder, ...) carries
+        // the builder in the first argument.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            RelationalPropertyBuilderExtensions.HasColumnType(
+                modelBuilder.Entity<Order>().Property(o => o.Price), ""decimal(18,4)"");
         }
     }
 

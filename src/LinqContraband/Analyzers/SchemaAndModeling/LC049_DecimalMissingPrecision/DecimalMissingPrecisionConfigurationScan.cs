@@ -199,7 +199,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
     private static bool IsInstantiableConfiguration(INamedTypeSymbol type)
     {
-        if (type.IsAbstract || type.TypeKind != TypeKind.Class)
+        // EF Core's assembly scanner skips open generic configuration types.
+        if (type.IsAbstract || type.TypeKind != TypeKind.Class || type.TypeParameters.Length > 0)
             return false;
 
         // EF Core 10's assembly scanner accepts public and non-public parameterless ctors.
@@ -222,10 +223,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         foreach (var invocation in syntax.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
             cancellationToken.ThrowIfCancellationRequested();
-
             // Bodies that never execute (uninvoked local functions, lambdas stored in
             // unreferenced locals) configure nothing.
             if (!locals.IsExecuted(invocation))
+                continue;
+
+            // Invoked local functions are scanned by FollowHelperCall with their
+            // bound argument contexts, not under the enclosing context.
+            if (invocation.Ancestors().TakeWhile(a => a != syntax)
+                    .OfType<LocalFunctionStatementSyntax>().Any())
                 continue;
 
             if (invocation.Expression is not MemberAccessExpressionSyntax memberAccess)
@@ -304,14 +310,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         // itself is metadata-only.
         FollowCallbackArguments(invocation, locals, compilationModel, scan,
             semanticModel, cancellationToken);
-
-        // Reduced extension calls (modelBuilder.ConfigurePrices()) resolve to the
-        // reduced symbol; normalize to the source declaration.
         var resolved = semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol
             as IMethodSymbol;
         var method = resolved?.ReducedFrom ?? resolved;
+        var isLocalFunction = method?.MethodKind == MethodKind.LocalFunction;
         if (method == null ||
-            method.MethodKind != MethodKind.Ordinary ||
+            (method.MethodKind != MethodKind.Ordinary && !isLocalFunction) ||
             method.DeclaringSyntaxReferences.Length == 0)
         {
             return;
@@ -398,7 +402,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (entityConflict)
             entityContext = null;
 
-        if (!rooted)
+        // An invoked local function always runs its body under the enclosing
+        // context; other helpers are scanned only when a rooted builder escapes.
+        if (!rooted && !isLocalFunction)
             return;
 
         // Recursion guard keyed by (method, entity context): the same helper may be
@@ -589,7 +595,29 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         // Configuration on a builder that is not rooted at the model being built
         // (new ModelBuilder(), a field, an unrelated parameter) configures nothing here.
         if (!locals.IsBuilderRooted(invocation))
+        {
+            // Static extension calls (RelationalPropertyBuilderExtensions.HasColumnType(
+            //     b.Entity<Order>().Property(x => x.Price), "decimal(18,4)")) carry the
+            // builder in the first argument, not the receiver chain.
+            if (invocation.ArgumentList.Arguments.Count == 0 ||
+                locals.SemanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol
+                    is not IMethodSymbol { IsExtensionMethod: true, IsStatic: true } ||
+                invocation.ArgumentList.Arguments[0].Expression
+                    is not InvocationExpressionSyntax receiverCall ||
+                !locals.IsBuilderRooted(receiverCall))
+            {
+                return;
+            }
+
+            var extensionPropertyName = ExtractPropertyName(receiverCall, locals.SemanticModel,
+                cancellationToken);
+            if (extensionPropertyName == null)
+                return;
+
+            var extensionContext = ResolvePropertyContext(receiverCall, locals, cancellationToken);
+            RecordConfiguration(scan, extensionContext, extensionPropertyName, configured: true);
             return;
+        }
 
         // modelBuilder.Properties<decimal>().HavePrecision(...) configures every decimal column.
         var globalTarget = GetGlobalConventionTarget(invocation, locals, cancellationToken);
@@ -780,10 +808,22 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (invocation.Expression is not MemberAccessExpressionSyntax memberAccess)
             return GlobalConventionTarget.None;
 
-        if (memberAccess.Name is not GenericNameSyntax generic || generic.Identifier.Text != "Properties")
-            return GlobalConventionTarget.None;
+        TypeSyntax? typeSyntax = null;
+        if (memberAccess.Name is GenericNameSyntax generic &&
+            generic.Identifier.Text == "Properties" &&
+            generic.TypeArgumentList.Arguments.Count == 1)
+        {
+            typeSyntax = generic.TypeArgumentList.Arguments[0];
+        }
+        else if (memberAccess.Name.Identifier.Text == "Properties" &&
+                 invocation.ArgumentList.Arguments.Count == 1 &&
+                 invocation.ArgumentList.Arguments[0].Expression is TypeOfExpressionSyntax typeOf)
+        {
+            // Properties(typeof(decimal)) — the non-generic overload.
+            typeSyntax = typeOf.Type;
+        }
 
-        if (generic.TypeArgumentList.Arguments.Count != 1)
+        if (typeSyntax == null)
             return GlobalConventionTarget.None;
 
         // Properties<T>() on a different builder (new ModelBuilder(), a field) does
@@ -791,7 +831,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (!locals.IsModelBuilderReceiver(invocation))
             return GlobalConventionTarget.None;
 
-        var type = ResolveTypeSyntax(generic.TypeArgumentList.Arguments[0], null,
+        var type = ResolveTypeSyntax(typeSyntax, null,
             locals.SemanticModel, cancellationToken);
         if (type == null)
             return GlobalConventionTarget.None;
@@ -1427,7 +1467,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         /// <summary>
         /// The expression that most recently wrote the local before <paramref name="position"/>.
         /// </summary>
-        public ExpressionSyntax? FindReachingWrite(ILocalSymbol local, int position)
+        public ExpressionSyntax? FindReachingWrite(ISymbol local, int position)
         {
             ExpressionSyntax? best = null;
             var bestPosition = -1;
@@ -1528,46 +1568,65 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                                IsLambdaParameterRooted(parameterLambda, modelBuilderOnly, visiting);
                     }
 
+                    // A reassigned parameter (b = new ModelBuilder()) no longer
+                    // holds the model's builder; resolve its reaching write.
+                    if (visiting.Add(parameter) &&
+                        FindReachingWrite(parameter, position) is { } parameterWrite)
+                    {
+                        return IsWriteRooted(parameterWrite, modelBuilderOnly, visiting);
+                    }
+
                     return modelBuilderOnly
                         ? IsModelBuilderType(parameter.Type)
                         : IsEfBuilderType(parameter.Type);
                 case ILocalSymbol local when visiting.Add(local):
                     var write = FindReachingWrite(local, position);
-                    if (write is IdentifierNameSyntax identifier)
-                    {
-                        // Resolve the aliased symbol at the CAPTURE position, not the
-                        // use site: a reassignment between capture and use must not
-                        // retarget the builder this local already holds.
-                        return IsRooted(
-                            SemanticModel.GetSymbolInfo(identifier, CancellationToken).Symbol,
-                            write.SpanStart, modelBuilderOnly, visiting);
-                    }
-
-                    if (write is InvocationExpressionSyntax call)
-                    {
-                        // For the model-builder check, only fluent calls that return
-                        // the same ModelBuilder preserve provenance
-                        // (modelBuilder.HasDefaultSchema("sales")).
-                        if (modelBuilderOnly &&
-                            !IsModelBuilderType(
-                                SemanticModel.GetTypeInfo(call, CancellationToken).Type))
-                        {
-                            return false;
-                        }
-
-                        var callRoot = ExtractRootIdentifier(call);
-                        if (callRoot != null)
-                        {
-                            return IsRooted(
-                                SemanticModel.GetSymbolInfo(callRoot, CancellationToken).Symbol,
-                                write.SpanStart, modelBuilderOnly, visiting);
-                        }
-                    }
+                    if (write != null)
+                        return IsWriteRooted(write, modelBuilderOnly, visiting);
 
                     return false;
                 default:
                     return false;
             }
+        }
+
+        private bool IsWriteRooted(
+            ExpressionSyntax write,
+            bool modelBuilderOnly,
+            HashSet<ISymbol> visiting)
+        {
+            if (write is IdentifierNameSyntax identifier)
+            {
+                // Resolve the aliased symbol at the CAPTURE position, not the
+                // use site: a reassignment between capture and use must not
+                // retarget the builder this local already holds.
+                return IsRooted(
+                    SemanticModel.GetSymbolInfo(identifier, CancellationToken).Symbol,
+                    write.SpanStart, modelBuilderOnly, visiting);
+            }
+
+            if (write is InvocationExpressionSyntax call)
+            {
+                // For the model-builder check, only fluent calls that return
+                // the same ModelBuilder preserve provenance
+                // (modelBuilder.HasDefaultSchema("sales")).
+                if (modelBuilderOnly &&
+                    !IsModelBuilderType(
+                        SemanticModel.GetTypeInfo(call, CancellationToken).Type))
+                {
+                    return false;
+                }
+
+                var callRoot = ExtractRootIdentifier(call);
+                if (callRoot != null)
+                {
+                    return IsRooted(
+                        SemanticModel.GetSymbolInfo(callRoot, CancellationToken).Symbol,
+                        write.SpanStart, modelBuilderOnly, visiting);
+                }
+            }
+
+            return false;
         }
 
         private bool IsLambdaParameterRooted(
