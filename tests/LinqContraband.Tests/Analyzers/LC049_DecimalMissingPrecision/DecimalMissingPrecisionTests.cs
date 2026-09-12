@@ -64,6 +64,7 @@ namespace Microsoft.EntityFrameworkCore
     {
         public EntityTypeBuilder<T> Entity<T>() where T : class => new EntityTypeBuilder<T>();
         public EntityTypeBuilder<T> Entity<T>(Action<EntityTypeBuilder<T>> buildAction) where T : class => new EntityTypeBuilder<T>();
+        public EntityTypeBuilder<T> Entity<T>(Action<EntityTypeBuilder<T>> buildAction, object state) where T : class => new EntityTypeBuilder<T>();
         public EntityTypeBuilder Entity(string name) => new EntityTypeBuilder();
         public EntityTypeBuilder Entity(string name, Action<EntityTypeBuilder> buildAction) => new EntityTypeBuilder();
         public EntityTypeBuilder Entity(Type type) => new EntityTypeBuilder();
@@ -111,7 +112,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata
         string Name { get; }
         void SetPrecision(int? precision);
         void SetScale(int? scale);
-        void SetColumnType(string columnType);
+        void SetColumnType(string value);
     }
 }
 
@@ -158,6 +159,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
         public PropertyBuilder HasConversion<TConversion>() => this;
         public PropertyBuilder HasMaxLength(int maxLength) => this;
         public PropertyBuilder IsRequired() => this;
+        public PropertyBuilder HasDefaultValue(object value) => this;
         public Microsoft.EntityFrameworkCore.Metadata.IMutableProperty Metadata => null;
     }
 }
@@ -5616,6 +5618,162 @@ namespace NsB
     {
         public decimal {|LC049:Amount|} { get; set; }
     }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_SetColumnTypeNullRemovesColumnType_ShouldTrigger()
+    {
+        // SetColumnType(null) clears the only recorded facet, so the property
+        // is unconfigured again.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price);
+            p.Metadata.SetColumnType(""decimal(18,4)"");
+            p.Metadata.SetColumnType(null);
+        }
+    }
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_HasDefaultValueNullKeepsColumnType_ShouldNotTrigger()
+    {
+        // HasDefaultValue(value: null) is not a removal; the column type stays.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price)
+                .HasColumnType(""decimal(18,4)"")
+                .HasDefaultValue(null);
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_WhereFilteredMetadataIterationScopesToProperty_ShouldTrigger()
+    {
+        // The Where filter scopes the iteration to Tax; Price is untouched.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var entity = modelBuilder.Entity<Order>().Metadata;
+            foreach (var p in entity.GetProperties().Where(p => p.Name == ""Tax""))
+            {
+                p.SetPrecision(18);
+                p.SetScale(4);
+            }
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+        public decimal Tax { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_GlobalConventionDefeatedByRemoval_ShouldTrigger()
+    {
+        // Properties<decimal>() configures every decimal, but the explicit
+        // removal of both facets on Price wins.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            configurationBuilder.Properties<decimal>().HavePrecision(18, 4);
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price);
+            p.Metadata.SetPrecision(null);
+            p.Metadata.SetScale(null);
+        }
+    }
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_RemovalPropagatesAcrossHierarchy_ShouldTrigger()
+    {
+        // Derived shares Base.Price's column; removing its facets on Derived
+        // leaves the shared property unconfigured.
+        var test = Usings + Mocks + @"
+        public DbSet<Derived> Deriveds { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Base>().Property(b => b.Price).HasPrecision(18, 4);
+            var p = modelBuilder.Entity<Derived>().Property(d => d.Price);
+            p.Metadata.SetPrecision(null);
+            p.Metadata.SetScale(null);
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Derived : Base
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_EagerArgumentRunsBeforeCallback_ShouldNotTrigger()
+    {
+        // C# evaluates arguments before the call: RemovePrecision runs first,
+        // then the Entity callback reconfigures the property.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>(
+                e => e.Property(o => o.Price).HasPrecision(18, 4),
+                RemovePrecision(modelBuilder));
+        }
+
+        private static object RemovePrecision(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price);
+            p.Metadata.SetPrecision(null);
+            p.Metadata.SetScale(null);
+            return null;
+        }
+    }
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);

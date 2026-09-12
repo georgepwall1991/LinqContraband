@@ -677,6 +677,50 @@ namespace TestNamespace
         Assert.Empty(actions);
     }
 
+    [Fact]
+    public async Task Fixer_ShouldNotOfferFix_WhenFluentRemovalDefeatsAttribute()
+    {
+        // The diagnostic is tagged FluentRemoval: [Precision] cannot undo a
+        // removal that runs after it, so no fix is offered.
+        var source = @"
+using Microsoft.EntityFrameworkCore;
+namespace TestNamespace
+{
+    public class MyDbContext : DbContext
+    {
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price);
+            p.Metadata.SetPrecision(null);
+            p.Metadata.SetScale(null);
+        }
+    }
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}
+" + Mocks;
+
+        var (document, diagnostics) = await CreateDocumentWithDiagnosticsAsync(source);
+        Assert.NotEmpty(diagnostics);
+
+        var fixer = new LinqContraband.Analyzers.LC049_DecimalMissingPrecision.DecimalMissingPrecisionFixer();
+        var actions = new List<CodeAction>();
+        var context = new CodeFixContext(
+            document,
+            diagnostics[0].Location.SourceSpan,
+            ImmutableArray.Create(diagnostics[0]),
+            (action, _) => actions.Add(action),
+            CancellationToken.None);
+
+        await fixer.RegisterCodeFixesAsync(context);
+        Assert.Empty(actions);
+    }
+
     private sealed class TestDiagnosticProvider : FixAllContext.DiagnosticProvider
     {
         private readonly ImmutableArray<Diagnostic> diagnostics;

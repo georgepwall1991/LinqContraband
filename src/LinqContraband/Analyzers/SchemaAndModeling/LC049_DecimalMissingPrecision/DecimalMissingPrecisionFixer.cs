@@ -40,6 +40,12 @@ public sealed class DecimalMissingPrecisionFixer : CodeFixProvider
 
         var propertyDecl = token.Parent.AncestorsAndSelf().OfType<PropertyDeclarationSyntax>().FirstOrDefault();
         if (propertyDecl == null) return;
+        // Fluent removals (SetPrecision(null) + SetScale(null)) defeat an
+        // attribute: [Precision] cannot undo a removal that runs after it.
+        if (diagnostic.Properties.TryGetValue("FluentRemoval", out var removed) &&
+            removed == "true")
+            return;
+
 
         // LC049 can fire on a property that already carries [Precision] when
         // fluent configuration removed its facets; adding a second attribute

@@ -321,6 +321,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         {
                             scan.IgnoredEntities.Remove(mapped.Type);
                             scan.ExplicitEntities.Add(mapped.Type);
+                            scan.ModelEntities.Add(mapped.Type);
                         }
                     }
 
@@ -381,16 +382,36 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     {
         var start = invocation.SpanStart;
         var length = invocation.Span.Length;
+        var eagerDepth = 0;
 
         for (var node = (SyntaxNode)invocation; node.Parent != null; node = node.Parent)
         {
+            // A lambda defers its body: invocations inside it are not eager
+            // arguments of the enclosing call.
+            if (node is LambdaExpressionSyntax or AnonymousMethodExpressionSyntax)
+                continue;
+
             if (node.Parent is not InvocationExpressionSyntax parent)
                 continue;
 
             if (parent.ArgumentList.Span.Contains(node.Span))
             {
-                start = parent.SpanStart;
-                length = parent.Span.Length + 1;
+                // Eager arguments evaluate before the call; deferred callbacks
+                // (lambdas) run inside it. Eager calls shrink below the parent's
+                // span; callbacks inherit it with a bump.
+                var deferred = invocation.Ancestors().TakeWhile(a => a != parent)
+                    .Any(a => a is LambdaExpressionSyntax or AnonymousMethodExpressionSyntax);
+                if (deferred)
+                {
+                    start = parent.SpanStart;
+                    length = parent.Span.Length + 1;
+                }
+                else
+                {
+                    eagerDepth++;
+                    start = parent.SpanStart;
+                    length = parent.Span.Length - eagerDepth;
+                }
             }
         }
 
@@ -763,7 +784,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
                     ProcessConfigurationSyntax(storedLambda, compilationModel, context, scan,
                         cancellationToken, parameterEntities: parameterEntities,
-                        dispatchType: locals.DispatchType);
+                        dispatchType: locals.DispatchType, enclosingLocals: locals,
+                        enclosingCallSite: invocation.SpanStart);
                 }
                 finally
                 {
@@ -1176,6 +1198,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 if (parameterName is "typeName" or "precision" or "scale" or "columnType" or
                     "providerType" or "storeType" or "conversion" or "converter")
                     return true;
+
+                // SetColumnType(string? value) and friends name the nullable
+                // argument "value"; HasDefaultValue(value: null) only changes the
+                // default, so restrict the generic name to Set* methods.
+                if (parameterName == "value" &&
+                    method.Name.StartsWith("Set", StringComparison.Ordinal))
+                    return true;
             }
 
             return false;
@@ -1217,18 +1246,47 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         }
         else if (context.EntityType != null)
         {
-            var key = GetPropertyKey(context.EntityType, propertyName);
-            foreach (var facet in facets)
+            // EF shares one mapped property across a mapped hierarchy: a removal
+            // recorded on Derived clears the same column configured via Base.
+            var declaredOn = FindPropertyDeclaringType(context.EntityType, propertyName);
+            foreach (var candidate in scan.ModelEntities)
             {
-                scan.ConfiguredFacets.Remove(key + "|" + facet);
-                scan.RemovedFacets.Add(key + "|" + facet);
-            }
+                var candidateDeclares = FindPropertyDeclaringType(candidate, propertyName);
+                if (candidateDeclares == null || declaredOn == null ||
+                    !SymbolEqualityComparer.Default.Equals(candidateDeclares, declaredOn))
+                    continue;
 
-            if (!HasAnyConfiguredFacet(scan, key))
-                scan.ConfiguredProperties.Remove(key);
+                var key = GetPropertyKey(candidate, propertyName);
+                foreach (var facet in facets)
+                {
+                    scan.ConfiguredFacets.Remove(key + "|" + facet);
+                    scan.RemovedFacets.Add(key + "|" + facet);
+                }
+
+                if (!HasAnyConfiguredFacet(scan, key))
+                    scan.ConfiguredProperties.Remove(key);
+            }
         }
     }
 
+    private static INamedTypeSymbol? FindPropertyDeclaringType(
+        INamedTypeSymbol entityType,
+        string propertyName)
+    {
+        var current = entityType;
+        while (current != null && current.SpecialType != SpecialType.System_Object)
+        {
+            foreach (var member in current.GetMembers(propertyName))
+            {
+                if (member is IPropertySymbol)
+                    return current;
+            }
+
+            current = current.BaseType;
+        }
+
+        return null;
+    }
     private static bool HasAnyConfiguredFacet(ConfigurationScan scan, string key)
     {
         var prefix = key + "|";
@@ -1268,6 +1326,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             : locals.SemanticModel.GetSymbolInfo(root, cancellationToken).Symbol;
 
         ExpressionSyntax? write = null;
+        // The iteration expression keeps its Where filter; entity provenance is
+        // resolved separately so the filter survives local chasing.
+        ExpressionSyntax? entityWrite = null;
         var guard = 0;
         while (symbol is ILocalSymbol local && guard++ < 8)
         {
@@ -1282,7 +1343,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 reaching = metadataAlias.Expression;
             }
 
-            write = reaching;
+            // The first non-identifier write is the iteration expression; keep it
+            // for the Where filter while provenance resolution continues.
+            write ??= reaching;
+            entityWrite = reaching;
             if (reaching is IdentifierNameSyntax identifier)
             {
                 symbol = locals.SemanticModel.GetSymbolInfo(identifier, cancellationToken).Symbol;
@@ -1290,7 +1354,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             }
 
             // var order = modelBuilder.Entity<Order>(); order.Metadata.GetProperties()
-            // — the invocation's root is another local; keep resolving.
+            // — the invocation's root is another local; keep resolving for entity
+            // provenance while retaining this expression's Where filter.
             if (ExtractRootIdentifier(reaching) is { } rootedIdentifier &&
                 locals.SemanticModel.GetSymbolInfo(rootedIdentifier, cancellationToken).Symbol
                     is ILocalSymbol rootedLocal)
@@ -1309,8 +1374,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return;
         }
 
-        // Iterating one entity's metadata scopes the configuration to it.
-        var entityCall = FindCallInReceiverChain(write, "Entity");
+        // Iterating one entity's metadata scopes the configuration to it; the
+        // entity may be provenance-resolved through a builder local.
+        var entityCall = FindCallInReceiverChain(entityWrite ?? write, "Entity");
         if (entityCall != null)
         {
             var target = ResolveEntityTypeArgument(entityCall, locals.CompilationModel,
@@ -1332,14 +1398,25 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             }
             else if (target.Type != null)
             {
+                var entityPrefix = target.Type.ToDisplayString() + "|";
                 if (removesConfiguration)
-                    scan.ConfiguredEntityDecimals.Remove(target.Type);
+                {
+                    foreach (var facet in facets)
+                        scan.ConfiguredEntityFacets.Remove(entityPrefix + facet);
+                    if (!scan.ConfiguredEntityFacets.Any(f =>
+                            f.StartsWith(entityPrefix, StringComparison.Ordinal)))
+                        scan.ConfiguredEntityDecimals.Remove(target.Type);
+                }
                 else
+                {
+                    foreach (var facet in facets)
+                        scan.ConfiguredEntityFacets.Add(entityPrefix + facet);
                     scan.ConfiguredEntityDecimals.Add(target.Type);
+                }
             }
-
             return;
         }
+
         if (!removesConfiguration)
             scan.GlobalDecimalConfigured = true;
     }
@@ -1398,7 +1475,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         SemanticModel semanticModel,
         CancellationToken cancellationToken)
     {
-        // modelBuilder.Ignore<T>() removes the entity from the model entirely.
         if (invocation.Expression is MemberAccessExpressionSyntax memberAccess &&
             memberAccess.Name is GenericNameSyntax generic &&
             generic.Identifier.Text == "Ignore" &&
@@ -1487,7 +1563,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         RemoveKeysWithPrefix(scan.ConfiguredFacets, prefix);
         RemoveKeysWithPrefix(scan.ExplicitOwnedNavigations, prefix);
         RemoveKeysWithPrefix(scan.RemovedFacets, prefix);
+        RemoveKeysWithPrefix(scan.ConfiguredEntityFacets, prefix);
         scan.ExplicitEntities.Remove(entity);
+        scan.ModelEntities.Remove(entity);
         scan.ConfiguredEntityDecimals.Remove(entity);
     }
 

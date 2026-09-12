@@ -72,6 +72,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         var entityTypes = new HashSet<INamedTypeSymbol>(dbSetEntities, SymbolEqualityComparer.Default);
 
         var scan = new ConfigurationScan();
+        scan.ModelEntities.UnionWith(dbSetEntities);
 
         // [EntityTypeConfiguration] on a discovered entity runs when EF maps the
         // entity — before OnModelCreating — so its Configure executes before any
@@ -363,9 +364,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 if (scan.AmbiguousConfiguredNames.Contains(property.Name)) continue;
 
                 // Properties<decimal>() conventions cover decimal AND decimal? properties;
-                // Properties<decimal?>() covers only nullable decimals.
-                if (scan.GlobalDecimalConfigured ||
-                    (IsNullableDecimal(property.Type) && scan.GlobalNullableDecimalConfigured))
+                // Properties<decimal?>() covers only nullable decimals. A per-property
+                // SetPrecision(null)/SetScale(null) removes the convention's facets
+                // for that property, so the global suppression must yield.
+                var globalSuppressed = scan.GlobalDecimalConfigured ||
+                    (IsNullableDecimal(property.Type) && scan.GlobalNullableDecimalConfigured);
+                if (globalSuppressed &&
+                    !HasRemovedPrecisionAndScale(scan, entityType, current, property.Name))
                     continue;
                 // Iterating one entity's metadata configures all of its decimals.
                 if (scan.ConfiguredEntityDecimals.Contains(entityType))
@@ -400,13 +405,25 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
                 if (!configured && isOwned)
                     configured = IsOwnedPropertyConfigured(entityType, property.Name, scan);
-
                 if (configured) continue;
 
                 var location = property.Locations.Length > 0 ? property.Locations[0] : null;
                 if (location == null || !location.IsInSource) continue;
 
-                context.ReportDiagnostic(Diagnostic.Create(Rule, location, property.Name, entityType.Name));
+                var fluentRemoved = HasRemovedPrecisionAndScale(scan, entityType, current, property.Name) ||
+                    (scan.OwnedUsages.TryGetValue(entityType, out var removedUsages) &&
+                     removedUsages.Any(usage =>
+                         scan.RemovedFacets.Contains(
+                             GetOwnedPropertyKey(usage.Owner, usage.Navigation, property.Name) +
+                             "|precision") &&
+                         scan.RemovedFacets.Contains(
+                             GetOwnedPropertyKey(usage.Owner, usage.Navigation, property.Name) +
+                             "|scale")));
+                var properties = fluentRemoved
+                    ? ImmutableDictionary<string, string?>.Empty.Add("FluentRemoval", "true")
+                    : null;
+                context.ReportDiagnostic(Diagnostic.Create(Rule, location, properties,
+                    property.Name, entityType.Name));
             }
 
             current = current.BaseType;
@@ -618,7 +635,19 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         return facets?.ToArray() ?? System.Array.Empty<string>();
     }
 
-
+    private static bool HasRemovedPrecisionAndScale(
+        ConfigurationScan scan,
+        INamedTypeSymbol entityType,
+        INamedTypeSymbol declaringType,
+        string propertyName)
+    {
+        var entityKey = GetPropertyKey(entityType, propertyName);
+        var declaringKey = GetPropertyKey(declaringType, propertyName);
+        return (scan.RemovedFacets.Contains(entityKey + "|precision") ||
+                scan.RemovedFacets.Contains(declaringKey + "|precision")) &&
+               (scan.RemovedFacets.Contains(entityKey + "|scale") ||
+                scan.RemovedFacets.Contains(declaringKey + "|scale"));
+    }
 
     private static bool IsConfiguredOrIgnored(ConfigurationScan scan, INamedTypeSymbol entityType, string propertyName)
     {
@@ -760,6 +789,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         // [Precision]/[Column(TypeName)] annotation.
         public HashSet<string> RemovedFacets { get; } =
             new(System.StringComparer.Ordinal);
+
+        // Every entity EF maps (DbSet members plus explicit Entity<T>() calls);
+        // removals propagate across mapped hierarchies that share a property.
+        public HashSet<INamedTypeSymbol> ModelEntities { get; } =
+            new(SymbolEqualityComparer.Default);
         public HashSet<INamedTypeSymbol> IgnoredEntities { get; } =
             new(SymbolEqualityComparer.Default);
 
@@ -767,6 +801,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             new(System.StringComparer.Ordinal);
 
         public HashSet<string> IgnoredProperties { get; } =
+            new(System.StringComparer.Ordinal);
+
+        // Per-facet bulk configuration (entity|facet): iterating an entity's
+        // metadata with SetScale(null) removes only the scale facet, leaving a
+        // recorded SetPrecision intact.
+        public HashSet<string> ConfiguredEntityFacets { get; } =
             new(System.StringComparer.Ordinal);
 
         public HashSet<string> AmbiguousConfiguredNames { get; } =
