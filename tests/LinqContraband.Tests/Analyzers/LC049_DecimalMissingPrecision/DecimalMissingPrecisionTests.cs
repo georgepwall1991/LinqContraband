@@ -3368,4 +3368,157 @@ namespace NsB
 
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
+
+    [Fact]
+    public async Task TestInnocent_OwnsOneCallbackConfiguresOwnerParameter_ShouldNotTrigger()
+    {
+        // Inside the OwnsOne callback the captured `order` parameter still
+        // configures Order.Price, not the owned type.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>(order =>
+                order.OwnsOne(o => o.Total,
+                    owned => order.Property(o => o.Price).HasPrecision(18, 4)));
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+        public Money Total { get; set; }
+    }
+
+" + MoneyEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_PropertyBuilderExtensionReceiver_ShouldNotTrigger()
+    {
+        // builder.Property(o => o.Price).ConfigureMoney() configures Price even
+        // though the extension's parameter is a PropertyBuilder.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).ConfigureMoney();
+        }
+    }
+
+    public static class PropertyBuilderExtensions
+    {
+        public static void ConfigureMoney(this PropertyBuilder builder)
+        {
+            builder.HasPrecision(18, 4);
+        }
+    }
+
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_StaticExtensionCallWithLocal_ShouldNotTrigger()
+    {
+        // A property-builder local passed to a static extension call still
+        // configures the property.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var price = modelBuilder.Entity<Order>().Property(o => o.Price);
+            RelationalPropertyBuilderExtensions.HasColumnType(price, ""decimal(18,4)"");
+        }
+    }
+
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_MethodGroupCallbackOnUnrelatedBuilder_ShouldTrigger()
+    {
+        // new ModelBuilder().Entity<Order>(ConfigureOrder) configures a different
+        // model; the real context's Order.Price stays unconfigured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var other = new ModelBuilder();
+            other.Entity<Order>(ConfigureOrder);
+        }
+
+        private static void ConfigureOrder(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_HelperWithUnrelatedBuilderArgument_ShouldTrigger()
+    {
+        // Configure(modelBuilder, new ModelBuilder()): the second parameter is
+        // unrooted, so configuring through it suppresses nothing.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            Configure(modelBuilder, new ModelBuilder());
+        }
+
+        private static void Configure(ModelBuilder real, ModelBuilder fake)
+        {
+            fake.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_OnModelCreatingOverloadBeforeOverride_ShouldNotTrigger()
+    {
+        // A parameterless OnModelCreating() overload must not shadow the real
+        // EF override during scanning.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected void OnModelCreating()
+        {
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
 }
