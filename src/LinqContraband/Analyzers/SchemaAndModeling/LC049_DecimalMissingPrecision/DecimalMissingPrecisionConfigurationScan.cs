@@ -67,11 +67,24 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         // Directly applied configurations are scanned as their constructed symbols so
         // generic definitions like PriceConfig<Order> bind T to the real entity.
+        // A work queue (not foreach) because scanning a Configure body can discover
+        // further ApplyConfiguration calls and grow AppliedConfigTypes.
         var scanned = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-        foreach (var applied in scan.AppliedConfigTypes)
+        var queue = new Queue<INamedTypeSymbol>(scan.AppliedConfigTypes);
+        while (queue.Count > 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            var applied = queue.Dequeue();
+            if (!scanned.Add(applied))
+                continue;
+
             ScanConfigurationType(applied, configInterface, compilationModel, scan, cancellationToken);
-            scanned.Add(applied.OriginalDefinition);
+
+            foreach (var discovered in scan.AppliedConfigTypes)
+            {
+                if (!scanned.Contains(discovered))
+                    queue.Enqueue(discovered);
+            }
         }
 
         foreach (var type in compilationModel.GetAllTypes(cancellationToken))
@@ -86,8 +99,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             // ApplyConfigurationsFromAssembly(...). An unused declaration configures nothing.
             var appliedViaAssembly = scan.AppliesAllConfigurations ||
                                      (type.ContainingAssembly != null &&
-                                      scan.AppliedAssemblies.Contains(type.ContainingAssembly) &&
-                                      !scan.ExcludedConfigTypes.Contains(type));
+                                      IsAssemblyApplied(scan, type));
             if (!appliedViaAssembly)
                 continue;
 
@@ -98,6 +110,23 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             ScanConfigurationType(type, configInterface, compilationModel, scan, cancellationToken);
         }
+    }
+
+    private static bool IsAssemblyApplied(ConfigurationScan scan, INamedTypeSymbol type)
+    {
+        // An unfiltered application covers every configuration in the assembly.
+        if (scan.AppliedAssemblies.Contains(type.ContainingAssembly))
+            return true;
+
+        // A filtered application covers everything except its exclusions.
+        foreach (var (assembly, excluded) in scan.FilteredAssemblies)
+        {
+            if (SymbolEqualityComparer.Default.Equals(assembly, type.ContainingAssembly) &&
+                !excluded.Contains(type))
+                return true;
+        }
+
+        return false;
     }
 
     private static void ScanConfigurationType(
@@ -141,11 +170,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (type.IsAbstract || type.TypeKind != TypeKind.Class)
             return false;
 
-        // Implicit parameterless ctor exists only when no ctors are declared.
+        // EF Core 10's assembly scanner accepts public and non-public parameterless ctors.
         return type.InstanceConstructors.Length == 0 ||
-               type.InstanceConstructors.Any(c =>
-                   !c.IsStatic && c.Parameters.Length == 0 &&
-                   c.DeclaredAccessibility == Accessibility.Public);
+               type.InstanceConstructors.Any(c => !c.IsStatic && c.Parameters.Length == 0);
     }
 
     private static void ProcessConfigurationSyntax(
@@ -392,7 +419,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (invocation.ArgumentList.Arguments.Count >= 1)
         {
             var argument = invocation.ArgumentList.Arguments[0].Expression;
-            var argumentType = ResolveConfigurationArgumentType(argument, semanticModel, cancellationToken);
+            var argumentType = ResolveConfigurationArgumentType(argument, invocation,
+                semanticModel, cancellationToken);
             if (argumentType != null)
                 scan.AppliedConfigTypes.Add(argumentType);
             else
@@ -430,24 +458,25 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return;
         }
 
+        var assemblyArgument = invocation.ArgumentList.Arguments[0].Expression;
+
         // A predicate filters which configurations apply.
         //   ApplyConfigurationsFromAssembly(asm, t => t == typeof(OtherConfig))
         if (invocation.ArgumentList.Arguments.Count >= 2)
         {
             var predicate = invocation.ArgumentList.Arguments[1].Expression;
-            if (!TryEvaluatePredicate(predicate, invocation.ArgumentList.Arguments[0].Expression,
+            if (!TryEvaluatePredicate(predicate, assemblyArgument,
                 compilationModel, scan, semanticModel, cancellationToken))
             {
                 // Unanalyzable predicate: assume everything in the assembly applies.
-                AddAssemblyArgument(invocation.ArgumentList.Arguments[0].Expression,
-                    compilationModel, scan, semanticModel, cancellationToken);
+                AddAssemblyArgument(assemblyArgument, compilationModel, scan, semanticModel,
+                    cancellationToken);
             }
 
             return;
         }
 
-        AddAssemblyArgument(invocation.ArgumentList.Arguments[0].Expression,
-            compilationModel, scan, semanticModel, cancellationToken);
+        AddAssemblyArgument(assemblyArgument, compilationModel, scan, semanticModel, cancellationToken);
     }
 
     private static bool TryEvaluatePredicate(
@@ -467,12 +496,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (body == null)
             return false;
 
-        var included = new List<INamedTypeSymbol>();
-        var excluded = new List<INamedTypeSymbol>();
         var mode = ClassifyPredicate(body);
         if (mode == PredicateMode.Include)
         {
-            if (!TryCollectEqualityTypes(body, included, compilationModel, semanticModel, cancellationToken))
+            var included = new List<INamedTypeSymbol>();
+            if (!TryCollectTypes(body, Microsoft.CodeAnalysis.CSharp.SyntaxKind.EqualsExpression,
+                    Microsoft.CodeAnalysis.CSharp.SyntaxKind.LogicalOrExpression, included,
+                    compilationModel, semanticModel, cancellationToken))
                 return false;
 
             foreach (var type in included)
@@ -483,13 +513,20 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         if (mode == PredicateMode.Exclude)
         {
-            if (!TryCollectInequalityTypes(body, excluded, compilationModel, semanticModel, cancellationToken))
+            var excluded = new List<INamedTypeSymbol>();
+            if (!TryCollectTypes(body, Microsoft.CodeAnalysis.CSharp.SyntaxKind.NotEqualsExpression,
+                    Microsoft.CodeAnalysis.CSharp.SyntaxKind.LogicalAndExpression, excluded,
+                    compilationModel, semanticModel, cancellationToken))
                 return false;
 
-            foreach (var type in excluded)
-                scan.ExcludedConfigTypes.Add(type);
+            // Exclusions are scoped to this invocation: another call may apply the
+            // same assembly without them.
+            var assembly = ResolveAssemblyArgument(assemblyArgument, compilationModel,
+                semanticModel, cancellationToken);
+            if (assembly == null)
+                return false;
 
-            AddAssemblyArgument(assemblyArgument, compilationModel, scan, semanticModel, cancellationToken);
+            scan.FilteredAssemblies.Add((assembly, excluded));
             return true;
         }
 
@@ -507,20 +544,22 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     {
         switch (expression)
         {
-            case BinaryExpressionSyntax binary when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.EqualsExpression):
+            case BinaryExpressionSyntax binary
+                when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.EqualsExpression):
                 return PredicateMode.Include;
-            case BinaryExpressionSyntax binary when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.NotEqualsExpression):
+            case BinaryExpressionSyntax binary
+                when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.NotEqualsExpression):
                 return PredicateMode.Exclude;
-            case BinaryExpressionSyntax binary when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.LogicalOrExpression):
-                var left = ClassifyPredicate(binary.Left);
-                var right = ClassifyPredicate(binary.Right);
-                return left == PredicateMode.Include && right == PredicateMode.Include
+            case BinaryExpressionSyntax binary
+                when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.LogicalOrExpression):
+                return ClassifyPredicate(binary.Left) == PredicateMode.Include &&
+                       ClassifyPredicate(binary.Right) == PredicateMode.Include
                     ? PredicateMode.Include
                     : PredicateMode.Unknown;
-            case BinaryExpressionSyntax binary when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.LogicalAndExpression):
-                var leftAnd = ClassifyPredicate(binary.Left);
-                var rightAnd = ClassifyPredicate(binary.Right);
-                return leftAnd == PredicateMode.Exclude && rightAnd == PredicateMode.Exclude
+            case BinaryExpressionSyntax binary
+                when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.LogicalAndExpression):
+                return ClassifyPredicate(binary.Left) == PredicateMode.Exclude &&
+                       ClassifyPredicate(binary.Right) == PredicateMode.Exclude
                     ? PredicateMode.Exclude
                     : PredicateMode.Unknown;
             case ParenthesizedExpressionSyntax parenthesized:
@@ -530,17 +569,19 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         }
     }
 
-    private static bool TryCollectInequalityTypes(
+    private static bool TryCollectTypes(
         ExpressionSyntax expression,
-        List<INamedTypeSymbol> excluded,
+        Microsoft.CodeAnalysis.CSharp.SyntaxKind comparisonKind,
+        Microsoft.CodeAnalysis.CSharp.SyntaxKind joinKind,
+        List<INamedTypeSymbol> collected,
         CompilationModel compilationModel,
         SemanticModel semanticModel,
         CancellationToken cancellationToken)
     {
         switch (expression)
         {
-            // t != typeof(X) or typeof(X) != t
-            case BinaryExpressionSyntax binary when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.NotEqualsExpression):
+            // t == typeof(X) / t != typeof(X) (either operand order)
+            case BinaryExpressionSyntax binary when binary.IsKind(comparisonKind):
                 var operand = binary.Left is TypeOfExpressionSyntax leftTypeOf ? leftTypeOf
                     : binary.Right as TypeOfExpressionSyntax;
                 if (operand == null)
@@ -550,54 +591,18 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 if (type == null)
                     return false;
 
-                excluded.Add(type);
+                collected.Add(type);
                 return true;
 
-            // a && b
-            case BinaryExpressionSyntax binary when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.LogicalAndExpression):
-                return TryCollectInequalityTypes(binary.Left, excluded, compilationModel, semanticModel, cancellationToken) &&
-                       TryCollectInequalityTypes(binary.Right, excluded, compilationModel, semanticModel, cancellationToken);
+            case BinaryExpressionSyntax binary when binary.IsKind(joinKind):
+                return TryCollectTypes(binary.Left, comparisonKind, joinKind, collected,
+                           compilationModel, semanticModel, cancellationToken) &&
+                       TryCollectTypes(binary.Right, comparisonKind, joinKind, collected,
+                           compilationModel, semanticModel, cancellationToken);
 
             case ParenthesizedExpressionSyntax parenthesized:
-                return TryCollectInequalityTypes(parenthesized.Expression, excluded, compilationModel,
-                    semanticModel, cancellationToken);
-
-            default:
-                return false;
-        }
-    }
-
-    private static bool TryCollectEqualityTypes(
-        ExpressionSyntax expression,
-        List<INamedTypeSymbol> included,
-        CompilationModel compilationModel,
-        SemanticModel semanticModel,
-        CancellationToken cancellationToken)
-    {
-        switch (expression)
-        {
-            // t == typeof(X) or typeof(X) == t
-            case BinaryExpressionSyntax binary when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.EqualsExpression):
-                var operand = binary.Left is TypeOfExpressionSyntax leftTypeOf ? leftTypeOf
-                    : binary.Right as TypeOfExpressionSyntax;
-                if (operand == null)
-                    return false;
-
-                var type = ResolveTypeSyntax(operand.Type, compilationModel, semanticModel, cancellationToken);
-                if (type == null)
-                    return false;
-
-                included.Add(type);
-                return true;
-
-            // a || b
-            case BinaryExpressionSyntax binary when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.LogicalOrExpression):
-                return TryCollectEqualityTypes(binary.Left, included, compilationModel, semanticModel, cancellationToken) &&
-                       TryCollectEqualityTypes(binary.Right, included, compilationModel, semanticModel, cancellationToken);
-
-            case ParenthesizedExpressionSyntax parenthesized:
-                return TryCollectEqualityTypes(parenthesized.Expression, included, compilationModel,
-                    semanticModel, cancellationToken);
+                return TryCollectTypes(parenthesized.Expression, comparisonKind, joinKind, collected,
+                    compilationModel, semanticModel, cancellationToken);
 
             default:
                 return false;
@@ -606,6 +611,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
     private static INamedTypeSymbol? ResolveConfigurationArgumentType(
         ExpressionSyntax argument,
+        InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
         CancellationToken cancellationToken)
     {
@@ -617,16 +623,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             argument is IdentifierNameSyntax identifier &&
             semanticModel.GetSymbolInfo(identifier, cancellationToken).Symbol is ILocalSymbol local)
         {
-            foreach (var syntaxRef in local.DeclaringSyntaxReferences)
+            // A reassigned local's initializer is stale; use the reaching assignment instead.
+            var reaching = FindReachingDefinition(local, invocation, semanticModel, cancellationToken);
+            if (reaching != null)
             {
-                if (syntaxRef.GetSyntax(cancellationToken) is VariableDeclaratorSyntax declarator &&
-                    declarator.Initializer?.Value is { } initializer)
-                {
-                    var concrete = semanticModel.GetTypeInfo(initializer, cancellationToken).Type
-                        as INamedTypeSymbol;
-                    if (concrete != null && concrete.TypeKind == TypeKind.Class)
-                        return concrete;
-                }
+                var concrete = semanticModel.GetTypeInfo(reaching, cancellationToken).Type
+                    as INamedTypeSymbol;
+                if (concrete != null && concrete.TypeKind == TypeKind.Class)
+                    return concrete;
             }
         }
 
@@ -635,11 +639,76 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             : null;
     }
 
+    private static ExpressionSyntax? FindReachingDefinition(
+        ILocalSymbol local,
+        InvocationExpressionSyntax useSite,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        // The last simple assignment or initializer before the use site wins.
+        // Multiple candidate definitions (different branches) are ambiguous: bail.
+        ExpressionSyntax? best = null;
+        var bestPosition = -1;
+        var ambiguous = false;
+
+        foreach (var syntaxRef in local.DeclaringSyntaxReferences)
+        {
+            if (syntaxRef.GetSyntax(cancellationToken) is VariableDeclaratorSyntax declarator &&
+                declarator.Initializer?.Value is { } initializer &&
+                initializer.SpanStart < useSite.SpanStart)
+            {
+                best = initializer;
+                bestPosition = initializer.SpanStart;
+            }
+        }
+
+        var method = useSite.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault();
+        if (method == null)
+            return best;
+
+        foreach (var assignment in method.DescendantNodes().OfType<AssignmentExpressionSyntax>())
+        {
+            if (assignment.SpanStart >= useSite.SpanStart)
+                continue;
+
+            if (assignment.Left is not IdentifierNameSyntax identifier)
+                continue;
+
+            var symbol = semanticModel.GetSymbolInfo(identifier, cancellationToken).Symbol;
+            if (!SymbolEqualityComparer.Default.Equals(symbol, local))
+                continue;
+
+            if (assignment.Right.SpanStart == bestPosition)
+            {
+                ambiguous = true;
+                continue;
+            }
+
+            if (assignment.Right.SpanStart > bestPosition)
+            {
+                best = assignment.Right;
+                bestPosition = assignment.Right.SpanStart;
+            }
+        }
+
+        return ambiguous ? null : best;
+    }
 
     private static void AddAssemblyArgument(
         ExpressionSyntax expression,
         CompilationModel compilationModel,
         ConfigurationScan scan,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        var assembly = ResolveAssemblyArgument(expression, compilationModel, semanticModel, cancellationToken);
+        if (assembly != null)
+            scan.AppliedAssemblies.Add(assembly);
+    }
+
+    private static IAssemblySymbol? ResolveAssemblyArgument(
+        ExpressionSyntax expression,
+        CompilationModel compilationModel,
         SemanticModel semanticModel,
         CancellationToken cancellationToken)
     {
@@ -650,14 +719,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             ResolveTypeSyntax(typeOf.Type, compilationModel, semanticModel, cancellationToken) is
                 { ContainingAssembly: { } assembly })
         {
-            scan.AppliedAssemblies.Add(assembly);
-            return;
+            return assembly;
         }
 
         // A bare typeof(SomeType) is not an assembly; anything else (variables,
         // Assembly.GetExecutingAssembly(), ...) resolves to the current assembly.
-        if (expression is not TypeOfExpressionSyntax)
-            scan.AppliedAssemblies.Add(compilationModel.Compilation.Assembly);
+        return expression is TypeOfExpressionSyntax ? null : compilationModel.Compilation.Assembly;
     }
 
     private static InvocationExpressionSyntax? FindCallInReceiverChain(
@@ -765,6 +832,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             ?? FindCallInReceiverChain(propertyCall, "OwnsMany");
         if (ownsCall != null)
         {
+            // The callback overloads return the OWNER's builder:
+            //   Entity<Order>().OwnsOne(o => o.Total, b => { }).Property(o => o.Price)
+            // configures Order.Price, not an owned property.
+            if (ownsCall.ArgumentList.Arguments.Count >= 2 &&
+                FindEnclosingOwnsCall(propertyCall) == null)
+            {
+                var callbackOwner = ResolveOwnerEntity(ownsCall, compilationModel, configuredEntityType,
+                    builderLocals, semanticModel, cancellationToken);
+                return new PropertyContext { EntityType = callbackOwner };
+            }
+
             var navigation = ExtractPropertyName(ownsCall);
 
             // A nested OwnsOne inside another OwnsOne lambda targets the intermediate
@@ -1029,7 +1107,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         public Dictionary<ISymbol, (PropertyContext Context, string PropertyName)> PropertyLocals { get; } =
             new(SymbolEqualityComparer.Default);
+
+        // Tracks which builder local and call each entry was derived from so a
+        // reassignment can re-resolve the dependent context.
+        public Dictionary<ISymbol, (ISymbol RootSymbol, InvocationExpressionSyntax Call)> LocalDependencies { get; } =
+            new(SymbolEqualityComparer.Default);
     }
+
     private static BuilderLocalMap BuildBuilderLocalMap(
         SyntaxNode syntax,
         CompilationModel compilationModel,
@@ -1070,6 +1154,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 var context = ResolvePropertyContext(propertyCall, compilationModel, configuredEntityType,
                     map, scan, semanticModel, cancellationToken);
                 map.PropertyLocals[localSymbol] = (context, propertyName);
+
+                // Remember the receiver local and call this context depends on so a
+                // reassignment can re-resolve it.
+                var root = ExtractRootIdentifier(propertyCall);
+                if (root != null &&
+                    semanticModel.GetSymbolInfo(root, cancellationToken).Symbol is { } rootSymbol &&
+                    !SymbolEqualityComparer.Default.Equals(rootSymbol, localSymbol))
+                    map.LocalDependencies[localSymbol] = (rootSymbol, propertyCall);
                 continue;
             }
 
@@ -1077,6 +1169,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 ?? FindCallInReceiverChain(initializer, "OwnsMany");
             if (ownsCall != null)
             {
+                // The callback overload returns the owner's entity builder, not an
+                // owned-navigation builder.
+                if (ownsCall.ArgumentList.Arguments.Count >= 2)
+                {
+                    var callbackOwner = ResolveOwnerEntity(ownsCall, compilationModel,
+                        configuredEntityType, map, semanticModel, cancellationToken);
+                    map.EntityLocals[localSymbol] = callbackOwner;
+                    continue;
+                }
+
                 var navigation = ExtractPropertyName(ownsCall);
                 var owner = ResolveOwnerEntity(ownsCall, compilationModel, configuredEntityType,
                     map, semanticModel, cancellationToken);
@@ -1092,7 +1194,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 ResolveEntityTypeArgument(entityCall, compilationModel, semanticModel, cancellationToken);
         }
 
-        // A reassigned local is ambiguous: drop it so lookups fall back to configuredEntityType.
+        // A reassigned local resolves to its reaching definition: the last simple
+        // assignment in the same method. Unresolvable or ambiguous receivers are dropped.
         foreach (var assignment in syntax.DescendantNodes().OfType<AssignmentExpressionSyntax>())
         {
             if (assignment.Left is IdentifierNameSyntax identifier &&
@@ -1102,11 +1205,90 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         foreach (var symbol in assigned)
         {
+            var reaching = FindReachingBuilderAssignment(symbol, syntax, semanticModel, cancellationToken);
+            if (reaching == null)
+            {
+                map.EntityLocals.Remove(symbol);
+                map.OwnedLocals.Remove(symbol);
+                map.PropertyLocals.Remove(symbol);
+                continue;
+            }
+
+            // Re-resolve the reaching call like a declarator initializer.
+            var entityCall = FindCallInReceiverChain(reaching, "Entity");
+            if (entityCall != null)
+            {
+                map.EntityLocals[symbol] =
+                    ResolveEntityTypeArgument(entityCall, compilationModel, semanticModel, cancellationToken);
+                map.OwnedLocals.Remove(symbol);
+                map.PropertyLocals.Remove(symbol);
+                continue;
+            }
+
+            var ownsCall = FindCallInReceiverChain(reaching, "OwnsOne")
+                ?? FindCallInReceiverChain(reaching, "OwnsMany");
+            if (ownsCall != null && ownsCall.ArgumentList.Arguments.Count < 2)
+            {
+                var navigation = ExtractPropertyName(ownsCall);
+                var owner = ResolveOwnerEntity(ownsCall, compilationModel, configuredEntityType,
+                    map, semanticModel, cancellationToken);
+                map.OwnedLocals[symbol] = (owner, navigation);
+                map.EntityLocals.Remove(symbol);
+                map.PropertyLocals.Remove(symbol);
+                continue;
+            }
+
             map.EntityLocals.Remove(symbol);
             map.OwnedLocals.Remove(symbol);
             map.PropertyLocals.Remove(symbol);
         }
 
+        // Re-resolve contexts derived from reassigned receivers against the updated map.
+        foreach (var pair in map.LocalDependencies)
+        {
+            if (!assigned.Contains(pair.Value.RootSymbol))
+                continue;
+
+            var context = ResolvePropertyContext(pair.Value.Call, compilationModel, configuredEntityType,
+                map, scan, semanticModel, cancellationToken);
+            if (context.EntityType == null && !context.IsOwned)
+                map.PropertyLocals.Remove(pair.Key);
+            else if (map.PropertyLocals.TryGetValue(pair.Key, out var entry))
+                map.PropertyLocals[pair.Key] = (context, entry.PropertyName);
+        }
+
         return map;
     }
+
+    private static InvocationExpressionSyntax? FindReachingBuilderAssignment(
+        ISymbol local,
+        SyntaxNode scope,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        // The last simple assignment to the local in the method wins. Conditional or
+        // ambiguous writes are unresolvable.
+        InvocationExpressionSyntax? best = null;
+        var bestPosition = -1;
+
+        foreach (var assignment in scope.DescendantNodes().OfType<AssignmentExpressionSyntax>())
+        {
+            if (assignment.Left is not IdentifierNameSyntax identifier)
+                continue;
+
+            var symbol = semanticModel.GetSymbolInfo(identifier, cancellationToken).Symbol;
+            if (!SymbolEqualityComparer.Default.Equals(symbol, local))
+                continue;
+
+            if (assignment.Right is InvocationExpressionSyntax call &&
+                assignment.Right.SpanStart > bestPosition)
+            {
+                best = call;
+                bestPosition = call.SpanStart;
+            }
+        }
+
+        return best;
+    }
+
 }

@@ -69,6 +69,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
         var scan = new ConfigurationScan();
         ScanOnModelCreating(namedType, compilationModel, scan, context.CancellationToken);
+        CollectAttributeAppliedConfigurations(entityTypes, scan);
         ScanEntityTypeConfigurations(compilationModel, scan, context.CancellationToken);
 
 
@@ -137,9 +138,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                         property.Type is not INamedTypeSymbol propertyType)
                         continue;
 
-                    // A [NotMapped] or Ignore()'d navigation never materializes the owned mapping.
+                    // A [NotMapped] or Ignore()'d navigation never materializes the owned
+                    // mapping; the Ignore may target the declaring base type.
                     if (HasNotMappedAttribute(property) ||
-                        scan.IgnoredProperties.Contains(GetPropertyKey(entity, property.Name)))
+                        scan.IgnoredProperties.Contains(GetPropertyKey(entity, property.Name)) ||
+                        scan.IgnoredProperties.Contains(GetPropertyKey(currentEntity, property.Name)))
                         continue;
 
                     var ownedType = ResolveOwnedElementType(propertyType);
@@ -151,6 +154,28 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 }
 
                 currentEntity = currentEntity.BaseType;
+            }
+        }
+    }
+
+    private static void CollectAttributeAppliedConfigurations(
+        HashSet<INamedTypeSymbol> entityTypes,
+        ConfigurationScan scan)
+    {
+        // [EntityTypeConfiguration(typeof(OrderConfiguration))] applies the configuration
+        // automatically — no ApplyConfiguration call required.
+        foreach (var entity in entityTypes)
+        {
+            foreach (var attribute in entity.GetAttributes())
+            {
+                var attributeClass = attribute.AttributeClass;
+                if (attributeClass?.Name != "EntityTypeConfigurationAttribute" ||
+                    attributeClass.ContainingNamespace?.ToString() != "Microsoft.EntityFrameworkCore")
+                    continue;
+
+                if (attribute.ConstructorArguments.Length == 1 &&
+                    attribute.ConstructorArguments[0].Value is INamedTypeSymbol configType)
+                    scan.AppliedConfigTypes.Add(configType);
             }
         }
     }
@@ -312,6 +337,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         string propertyName,
         HashSet<INamedTypeSymbol> dbSetEntities)
     {
+        // Sharing applies only when the declaring base is itself part of the EF model;
+        // an unmapped CLR base maps each derived property independently.
+        if (!IsTypeInModel(scan, declaringType, dbSetEntities))
+            return false;
+
         // Any DbSet entity deriving from the declaring type shares the mapped property.
         foreach (var entity in dbSetEntities)
         {
@@ -330,6 +360,31 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
                 current = current.BaseType;
             }
+        }
+
+        return false;
+    }
+
+    private static bool IsTypeInModel(
+        ConfigurationScan scan,
+        INamedTypeSymbol type,
+        HashSet<INamedTypeSymbol> dbSetEntities)
+    {
+        if (dbSetEntities.Contains(type) || scan.OwnedEntities.Contains(type))
+            return true;
+
+        // Any configuration recorded against the type proves EF mapped it.
+        var prefix = type.ToDisplayString() + "|";
+        foreach (var key in scan.ConfiguredProperties)
+        {
+            if (key.StartsWith(prefix, System.StringComparison.Ordinal))
+                return true;
+        }
+
+        foreach (var key in scan.IgnoredProperties)
+        {
+            if (key.StartsWith(prefix, System.StringComparison.Ordinal))
+                return true;
         }
 
         return false;
@@ -455,8 +510,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         public HashSet<INamedTypeSymbol> AppliedConfigTypes { get; } =
             new(SymbolEqualityComparer.Default);
 
-        public HashSet<INamedTypeSymbol> ExcludedConfigTypes { get; } =
-            new(SymbolEqualityComparer.Default);
+        // Per-invocation exclusions: (assembly, excluded config types). Another call
+        // may apply the same assembly unfiltered.
+        public List<(IAssemblySymbol Assembly, List<INamedTypeSymbol> Excluded)> FilteredAssemblies { get; } =
+            new();
 
         public HashSet<IAssemblySymbol> AppliedAssemblies { get; } =
             new(SymbolEqualityComparer.Default);
