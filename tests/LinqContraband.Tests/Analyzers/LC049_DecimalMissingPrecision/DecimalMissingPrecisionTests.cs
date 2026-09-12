@@ -7,6 +7,7 @@ public class DecimalMissingPrecisionTests
 {
     private const string Usings = @"
 using System;
+using System.Linq;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using Microsoft.EntityFrameworkCore;
@@ -104,9 +105,9 @@ namespace Microsoft.EntityFrameworkCore.Metadata
         IMutableProperty Property(string name);
         IMutableProperty FindProperty(string name);
     }
-
     public interface IMutableProperty
     {
+        string Name { get; }
         void SetPrecision(int? precision);
         void SetScale(int? scale);
         void SetColumnType(string columnType);
@@ -123,10 +124,10 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
         public PropertiesConfigurationBuilder<T> SetPrecision(int precision) => this;
         public PropertiesConfigurationBuilder<T> SetScale(int scale) => this;
     }
-
     public class EntityTypeBuilder
     {
         public PropertyBuilder Property(string name) => new PropertyBuilder();
+        public PropertyBuilder Property(Type type, string name) => new PropertyBuilder();
         public EntityTypeBuilder Ignore(string name) => this;
         public Microsoft.EntityFrameworkCore.Metadata.IMutableEntityType Metadata => null;
     }
@@ -4856,6 +4857,144 @@ namespace NsB
     {
         public int Id { get; set; }
         public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_PropertyTypeOverload_ShouldNotTrigger()
+    {
+        // Property(typeof(decimal), "Price") names the property in the second
+        // argument; the precision still applies.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(typeof(decimal), ""Price"").HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_EntityMetadataIteration_ShouldNotTrigger()
+    {
+        // Iterating one entity's metadata configures all of its decimals — but
+        // only that entity's.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var p in modelBuilder.Entity<Order>().Metadata.GetProperties())
+            {
+                p.SetPrecision(18);
+            }
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Total|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_FilteredMetadataIteration_ShouldNotTrigger()
+    {
+        // Where(p => p.Name == ""Price"") scopes the configuration to Price;
+        // unrelated decimals still warn.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var p in modelBuilder.Entity<Order>().Metadata.GetProperties()
+                         .Where(p => p.Name == ""Price""))
+            {
+                p.SetPrecision(18);
+            }
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+        public decimal {|LC049:Tax|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_NotMappedEntityThenExplicitEntity_ShouldTrigger()
+    {
+        // modelBuilder.Entity<Order>() maps the entity even though the class
+        // carries [NotMapped] — fluent configuration wins.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>();
+        }
+    }
+
+    [NotMapped]
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_NullColumnTypeRemovesConfiguration_ShouldTrigger()
+    {
+        // HasColumnType(null) removes the explicit column type; the property maps
+        // to the implicit decimal(18,2) again.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price)
+                .HasColumnType(""decimal(18,4)"")
+                .HasColumnType(null);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
     }
 }";
 

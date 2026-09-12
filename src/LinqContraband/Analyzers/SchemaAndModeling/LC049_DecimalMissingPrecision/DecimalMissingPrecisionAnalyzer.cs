@@ -318,8 +318,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
     {
         var isOwned = scan.OwnedUsages.ContainsKey(entityType);
         var isDbSetEntity = dbSetEntities.Contains(entityType);
-        // A class-level [NotMapped] excludes the entity from the model entirely.
-        if (isDbSetEntity && HasNotMappedAttribute(entityType)) return;
+        // A class-level [NotMapped] excludes the entity from the model entirely —
+        // unless an explicit Entity<T>() call maps it anyway (fluent wins).
+        if (isDbSetEntity && HasNotMappedAttribute(entityType) &&
+            !scan.ExplicitEntities.Contains(entityType)) return;
         var seen = new HashSet<string>(System.StringComparer.Ordinal);
 
         var current = entityType;
@@ -353,6 +355,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 // Properties<decimal?>() covers only nullable decimals.
                 if (scan.GlobalDecimalConfigured ||
                     (IsNullableDecimal(property.Type) && scan.GlobalNullableDecimalConfigured))
+                    continue;
+                // Iterating one entity's metadata configures all of its decimals.
+                if (scan.ConfiguredEntityDecimals.Contains(entityType))
                     continue;
                 var configured = false;
                 if (isDbSetEntity)
@@ -667,6 +672,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             }
         }
 
+
         return false;
     }
 
@@ -717,6 +723,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
         public HashSet<string> AmbiguousIncludedNames { get; } =
             new(System.StringComparer.Ordinal);
+
+        // Iterating one entity's metadata (b.Entity<Order>().Metadata.GetProperties())
+        // configures decimals for that entity only — not model-wide.
+        public HashSet<INamedTypeSymbol> ConfiguredEntityDecimals { get; } =
+            new(SymbolEqualityComparer.Default);
+
+        // An explicit Entity<T>() call maps the entity even when the class carries
+        // [NotMapped] — fluent configuration overrides the annotation.
+        public HashSet<INamedTypeSymbol> ExplicitEntities { get; } =
+            new(SymbolEqualityComparer.Default);
 
         // Configuration types already scanned (config type, entity filter) — inline
         // call-site scans and the deferred queue share this set.

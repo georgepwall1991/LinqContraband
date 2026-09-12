@@ -297,13 +297,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
                 case "Entity":
                     // An explicit Entity<T>() call remaps an entity that an earlier
-                    // Ignore<T>() removed.
+                    // Ignore<T>() removed, and maps an entity whose class carries
+                    // [NotMapped] — fluent configuration overrides the annotation.
                     if (locals.IsModelBuilderReceiver(invocation))
                     {
                         var mapped = ResolveEntityTypeArgument(invocation, compilationModel,
                             semanticModel, cancellationToken);
                         if (mapped.Type != null)
+                        {
                             scan.IgnoredEntities.Remove(mapped.Type);
+                            scan.ExplicitEntities.Add(mapped.Type);
+                        }
                     }
 
                     FollowCallbackArguments(invocation, locals, compilationModel, scan,
@@ -903,6 +907,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         ConfigurationScan scan,
         CancellationToken cancellationToken)
     {
+        // HasColumnType(null)/SetPrecision(null) remove the explicit mapping value —
+        // the property stays mapped but loses its precision configuration.
+        var removesConfiguration = RemovesConfigurationValue(invocation, locals.SemanticModel,
+            cancellationToken);
+
         // Precision set on model metadata (b.Model.GetEntityTypes() iteration with
         // p.SetPrecision(18)/SetScale(4)/SetColumnType on IMutableProperty) configures
         // the model's decimals globally — unless the receiver chains to a specific
@@ -920,7 +929,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 ExtractPropertyName(metadataProperty, locals.SemanticModel, cancellationToken) is { } metadataName)
             {
                 var metadataContext = ResolvePropertyContext(metadataProperty, locals, cancellationToken);
-                RecordConfiguration(scan, metadataContext, metadataName, configured: true);
+                if (removesConfiguration)
+                    RecordConfigurationRemoval(scan, metadataContext, metadataName);
+                else
+                    RecordConfiguration(scan, metadataContext, metadataName, configured: true);
             }
             else if (invocation.Expression is MemberAccessExpressionSyntax metadataAccess &&
                      ExtractRootIdentifier(metadataAccess.Expression) is { } metadataRoot &&
@@ -931,11 +943,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             {
                 // var p = b.Entity<Order>().Property(o => o.Price);
                 // p.Metadata.SetPrecision(18) scopes to that property.
-                RecordConfiguration(scan, localResolution.Context, localName, configured: true);
+                if (removesConfiguration)
+                    RecordConfigurationRemoval(scan, localResolution.Context, localName);
+                else
+                    RecordConfiguration(scan, localResolution.Context, localName, configured: true);
             }
             else
             {
-                scan.GlobalDecimalConfigured = true;
+                RecordMetadataIteration(invocation, locals, scan, cancellationToken);
             }
 
             return;
@@ -963,7 +978,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 return;
             }
 
-            RecordConfiguration(scan, extensionContext, extensionPropertyName, configured: true);
+            if (removesConfiguration)
+                RecordConfigurationRemoval(scan, extensionContext, extensionPropertyName);
+            else
+                RecordConfiguration(scan, extensionContext, extensionPropertyName, configured: true);
             return;
         }
 
@@ -1038,7 +1056,183 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             }
         }
 
-        RecordConfiguration(scan, context, propertyName, configured: true);
+        if (removesConfiguration)
+            RecordConfigurationRemoval(scan, context, propertyName);
+        else
+            RecordConfiguration(scan, context, propertyName, configured: true);
+    }
+
+    /// <summary>
+    /// Whether the call passes a null value: HasColumnType(null), SetPrecision(null),
+    /// HasPrecision(null, ...) remove the explicit mapping value rather than set it.
+    /// </summary>
+    private static bool RemovesConfigurationValue(
+        InvocationExpressionSyntax invocation,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        foreach (var argument in invocation.ArgumentList.Arguments)
+        {
+            var constant = semanticModel.GetConstantValue(argument.Expression, cancellationToken);
+            if (constant.HasValue && constant.Value == null)
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// A null-valued setter (HasColumnType(null)) removes the recorded precision
+    /// configuration without unmapping the property.
+    /// </summary>
+    private static void RecordConfigurationRemoval(
+        ConfigurationScan scan,
+        PropertyContext context,
+        string propertyName)
+    {
+        if (context.IsShared)
+            return;
+
+        if (context.IsOwned)
+        {
+            scan.ConfiguredProperties.Remove(
+                GetOwnedPropertyKey(context.OwnedOwner!, context.OwnedNavigation!, propertyName));
+        }
+        else if (context.EntityType != null)
+        {
+            scan.ConfiguredProperties.Remove(GetPropertyKey(context.EntityType, propertyName));
+        }
+    }
+
+    /// <summary>
+    /// A metadata setter whose receiver is a loop variable or alias over entity or
+    /// property metadata. Iterating modelBuilder.Model.GetEntityTypes() covers the
+    /// whole model; iterating one entity's metadata covers that entity; a
+    /// Where(p => p.Name == "X") filter scopes to the named property.
+    /// </summary>
+    private static void RecordMetadataIteration(
+        InvocationExpressionSyntax invocation,
+        BuilderLocals locals,
+        ConfigurationScan scan,
+        CancellationToken cancellationToken)
+    {
+        if (invocation.Expression is not MemberAccessExpressionSyntax access)
+        {
+            scan.GlobalDecimalConfigured = true;
+            return;
+        }
+
+        var root = ExtractRootIdentifier(access.Expression);
+        var symbol = root == null
+            ? null
+            : locals.SemanticModel.GetSymbolInfo(root, cancellationToken).Symbol;
+
+        ExpressionSyntax? write = null;
+        var guard = 0;
+        while (symbol is ILocalSymbol local && guard++ < 8)
+        {
+            var reaching = locals.FindReachingWrite(local, invocation.SpanStart);
+            if (reaching == null)
+                break;
+
+            // var p = ... .Metadata — the alias holds the property's metadata.
+            if (reaching is MemberAccessExpressionSyntax metadataAlias &&
+                metadataAlias.Name.Identifier.Text == "Metadata")
+            {
+                reaching = metadataAlias.Expression;
+            }
+
+            write = reaching;
+            if (reaching is IdentifierNameSyntax identifier)
+            {
+                symbol = locals.SemanticModel.GetSymbolInfo(identifier, cancellationToken).Symbol;
+                continue;
+            }
+
+            break;
+        }
+
+        // No resolvable write: a parameter or field holding metadata — assume the
+        // broadest scope rather than miss a global convention.
+        if (write == null)
+        {
+            scan.GlobalDecimalConfigured = true;
+            return;
+        }
+
+        // Iterating one entity's metadata scopes the configuration to it.
+        var entityCall = FindCallInReceiverChain(write, "Entity");
+        if (entityCall != null)
+        {
+            var target = ResolveEntityTypeArgument(entityCall, locals.CompilationModel,
+                locals.SemanticModel, cancellationToken);
+
+            // A Where(p => p.Name == "Price") filter narrows to the named property.
+            var whereCall = FindCallInReceiverChain(write, "Where");
+            var filtered = whereCall != null
+                ? ExtractNameFilter(whereCall, locals.SemanticModel, cancellationToken)
+                : null;
+            if (filtered != null)
+            {
+                RecordConfiguration(scan,
+                    new PropertyContext { EntityType = target.Type, IsShared = target.IsShared },
+                    filtered, configured: true);
+            }
+            else if (target.Type != null)
+            {
+                scan.ConfiguredEntityDecimals.Add(target.Type);
+            }
+
+            return;
+        }
+
+        scan.GlobalDecimalConfigured = true;
+    }
+
+    /// <summary>
+    /// The property name in a Where(p => p.Name == "X") / Where(p => "X" == p.Name)
+    /// filter; null when the predicate is not a simple name comparison.
+    /// </summary>
+    private static string? ExtractNameFilter(
+        InvocationExpressionSyntax whereCall,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        if (whereCall.ArgumentList.Arguments.Count != 1 ||
+            whereCall.ArgumentList.Arguments[0].Expression is not LambdaExpressionSyntax lambda)
+        {
+            return null;
+        }
+
+        var body = lambda switch
+        {
+            SimpleLambdaExpressionSyntax simple => simple.Body,
+            ParenthesizedLambdaExpressionSyntax parenthesized => parenthesized.Body,
+            _ => null
+        };
+
+        if (body is not BinaryExpressionSyntax binary ||
+            !binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.EqualsExpression))
+        {
+            return null;
+        }
+
+        // One side must be a string constant, the other a member access on the
+        // lambda parameter (p.Name).
+        foreach (var (value, member) in new[] { (binary.Right, binary.Left), (binary.Left, binary.Right) })
+        {
+            var constant = semanticModel.GetConstantValue(value, cancellationToken);
+            if (!constant.HasValue || constant.Value is not string name)
+                continue;
+
+            if (member is MemberAccessExpressionSyntax memberAccess &&
+                memberAccess.Expression is IdentifierNameSyntax)
+            {
+                return name;
+            }
+        }
+
+        return null;
     }
 
     private static void RecordIgnore(
@@ -1131,6 +1325,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         RemoveKeysWithPrefix(scan.ConfiguredProperties, prefix);
         RemoveKeysWithPrefix(scan.IgnoredProperties, prefix);
         RemoveKeysWithPrefix(scan.IncludedProperties, prefix);
+        scan.ExplicitEntities.Remove(entity);
+        scan.ConfiguredEntityDecimals.Remove(entity);
     }
 
     private static void RemoveKeysWithPrefix(HashSet<string> keys, string prefix)
@@ -1738,10 +1934,39 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         SemanticModel semanticModel,
         CancellationToken cancellationToken)
     {
-        if (propertyCall.ArgumentList.Arguments.Count == 0)
+        var arguments = propertyCall.ArgumentList.Arguments;
+        if (arguments.Count == 0)
             return null;
 
-        var argument = propertyCall.ArgumentList.Arguments[0].Expression;
+        // The name argument is positional in most overloads, but
+        // Property(typeof(decimal), "Price") puts the CLR type first and
+        // Property(name: "Price") names it explicitly.
+        ExpressionSyntax? argument = null;
+        foreach (var candidate in arguments)
+        {
+            if (candidate.NameColon?.Name.Identifier.Text is "name" or "propertyName")
+            {
+                argument = candidate.Expression;
+                break;
+            }
+        }
+
+        if (argument == null)
+        {
+            foreach (var candidate in arguments)
+            {
+                if (candidate.NameColon != null)
+                    continue;
+                if (candidate.Expression is TypeOfExpressionSyntax)
+                    continue;
+
+                argument = candidate.Expression;
+                break;
+            }
+        }
+
+        if (argument == null)
+            return null;
 
         // builder.Property("Price") / builder.Ignore("Price")
         if (argument is LiteralExpressionSyntax literal)

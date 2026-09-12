@@ -482,6 +482,41 @@ namespace B
         Assert.Equal(1, CountOccurrences(fixedText, "using Microsoft.EntityFrameworkCore;"));
         Assert.Contains("Microsoft.EntityFrameworkCore.Precision", fixedText);
     }
+    [Fact]
+    public async Task Fixer_ShouldKeepQualifiedAttribute_WhenGenericTypeCollides()
+    {
+        // Domain.DbSet<T> collides with EF's DbSet<TEntity>; the metadata-name
+        // lookup must match generic types by arity-free name.
+        var source = @"
+using Domain;
+namespace Domain
+{
+    public class DbSet<T> {}
+}
+namespace TestNamespace
+{
+    public class MyDbContext : Microsoft.EntityFrameworkCore.DbContext
+    {
+        public Microsoft.EntityFrameworkCore.DbSet<Order> Orders { get; set; }
+    }
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+    public class Service
+    {
+        public DbSet<int> Values;
+    }
+}
+" + Mocks;
+
+        var fixedText = await ApplySingleFixAsync(source);
+
+        Assert.DoesNotContain("using Microsoft.EntityFrameworkCore;", fixedText);
+        Assert.Contains("Microsoft.EntityFrameworkCore.Precision", fixedText);
+    }
+
 
 
     [Fact]

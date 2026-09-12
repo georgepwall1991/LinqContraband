@@ -141,12 +141,15 @@ public sealed class DecimalMissingPrecisionFixer : CodeFixProvider
 
             // Attribute references bind with or without the Attribute suffix:
             // [Index] collides with Microsoft.EntityFrameworkCore.IndexAttribute.
+            // Match by name across every arity — DbSet<T> collides with
+            // Microsoft.EntityFrameworkCore.DbSet<TEntity> too.
             foreach (var candidate in new[] { name.Identifier.Text, name.Identifier.Text + "Attribute" })
             {
-                var efType = compilation.GetTypeByMetadataName(
-                    "Microsoft.EntityFrameworkCore." + candidate);
-                if (efType != null && !SymbolEqualityComparer.Default.Equals(bound, efType))
-                    return true;
+                foreach (var efType in EfCoreTypesNamed(compilation, candidate))
+                {
+                    if (!SymbolEqualityComparer.Default.Equals(bound, efType))
+                        return true;
+                }
             }
         }
 
@@ -179,6 +182,18 @@ public sealed class DecimalMissingPrecisionFixer : CodeFixProvider
             return true;
 
         return false;
+    }
+
+    private static IEnumerable<INamedTypeSymbol> EfCoreTypesNamed(Compilation compilation, string name)
+    {
+        var efNamespace = compilation.GlobalNamespace.GetNamespaceMembers()
+            .FirstOrDefault(n => n.Name == "Microsoft")
+            ?.GetNamespaceMembers().FirstOrDefault(n => n.Name == "EntityFrameworkCore");
+        if (efNamespace == null)
+            yield break;
+
+        foreach (var type in efNamespace.GetTypeMembers(name))
+            yield return type;
     }
 
     private static HashSet<string> EfCoreExtensionMethodNames(Compilation compilation)
