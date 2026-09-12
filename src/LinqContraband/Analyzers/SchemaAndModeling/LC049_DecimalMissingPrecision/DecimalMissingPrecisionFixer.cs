@@ -112,21 +112,37 @@ public sealed class DecimalMissingPrecisionFixer : CodeFixProvider
         if (semanticModel == null || root == null || compilation == null)
             return true;
 
-        foreach (var identifier in root.DescendantNodes().OfType<IdentifierNameSyntax>())
+        foreach (var name in root.DescendantNodes().OfType<SimpleNameSyntax>())
         {
-            if (identifier.Parent is MemberAccessExpressionSyntax memberAccess &&
-                memberAccess.Name == identifier)
+            if (name.Parent is MemberAccessExpressionSyntax memberAccess &&
+                memberAccess.Name == name)
                 continue;
 
-            var bound = semanticModel.GetSymbolInfo(identifier, cancellationToken).Symbol
+            if (name.Parent is QualifiedNameSyntax qualifiedName &&
+                qualifiedName.Right == name)
+                continue;
+
+            var bound = semanticModel.GetSymbolInfo(name, cancellationToken).Symbol
                 as INamedTypeSymbol;
+            // Attribute names bind to their constructor, not the type.
+            if (bound == null &&
+                name.Ancestors().OfType<AttributeSyntax>().Any() &&
+                semanticModel.GetSymbolInfo(name, cancellationToken).Symbol is IMethodSymbol ctor)
+            {
+                bound = ctor.ContainingType;
+            }
             if (bound == null)
                 continue;
 
-            var efType = compilation.GetTypeByMetadataName(
-                "Microsoft.EntityFrameworkCore." + identifier.Identifier.Text);
-            if (efType != null && !SymbolEqualityComparer.Default.Equals(bound, efType))
-                return true;
+            // Attribute references bind with or without the Attribute suffix:
+            // [Index] collides with Microsoft.EntityFrameworkCore.IndexAttribute.
+            foreach (var candidate in new[] { name.Identifier.Text, name.Identifier.Text + "Attribute" })
+            {
+                var efType = compilation.GetTypeByMetadataName(
+                    "Microsoft.EntityFrameworkCore." + candidate);
+                if (efType != null && !SymbolEqualityComparer.Default.Equals(bound, efType))
+                    return true;
+            }
         }
 
         return false;

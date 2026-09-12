@@ -377,13 +377,23 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         var context = ResolvePropertyContext(invocation, locals, cancellationToken);
         if (context.IsShared)
             return;
-
         if (context.IsOwned)
-            scan.IncludedProperties.Add(GetOwnedPropertyKey(context.OwnedOwner!, context.OwnedNavigation!, propertyName));
+        {
+            var key = GetOwnedPropertyKey(context.OwnedOwner!, context.OwnedNavigation!, propertyName);
+            scan.IncludedProperties.Add(key);
+            // A later explicit mapping overrides an earlier Ignore.
+            scan.IgnoredProperties.Remove(key);
+        }
         else if (context.EntityType != null)
-            scan.IncludedProperties.Add(GetPropertyKey(context.EntityType, propertyName));
+        {
+            var key = GetPropertyKey(context.EntityType, propertyName);
+            scan.IncludedProperties.Add(key);
+            scan.IgnoredProperties.Remove(key);
+        }
         else
+        {
             scan.AmbiguousIncludedNames.Add(propertyName);
+        }
     }
 
     /// <summary>
@@ -533,7 +543,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 continue;
             }
 
-            var argumentEntity = GetEntityTypeOfBuilder(expression, locals, cancellationToken);
+            // Resolve the argument's own context first: order.OwnsOne(o => o.Total)
+            // targets the owned navigation even though its root local is an entity
+            // builder.
+            var argumentContext = ResolveArgumentBuilderContext(expression, locals, cancellationToken);
+            var argumentEntity = argumentContext?.EntityType
+                ?? GetEntityTypeOfBuilder(expression, locals, cancellationToken);
             if (parameterIndex < parameters.Length)
             {
                 // A convention-builder argument (configurationBuilder.Properties<
@@ -550,11 +565,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     continue;
                 }
 
-                // An owned-navigation builder argument (OwnsOne(o => o.Total,
-                // b => ConfigureMoney(b))) carries its full owned context.
-                var argumentContext = argumentEntity != null
-                    ? new PropertyContext { EntityType = argumentEntity }
-                    : ResolveArgumentBuilderContext(expression, locals, cancellationToken);
                 if (argumentContext != null)
                 {
                     parameterEntities ??= new Dictionary<ISymbol, PropertyContext>(
@@ -835,14 +845,24 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         ConfigurationScan scan,
         CancellationToken cancellationToken)
     {
-        // Configuration on a builder that is not rooted at the model being built
-        // (new ModelBuilder(), a field, an unrelated parameter) configures nothing here.
         // Precision set on model metadata (b.Model.GetEntityTypes() iteration with
         // p.SetPrecision(18)/SetScale(4)/SetColumnType on IMutableProperty) configures
-        // the model's decimals globally.
+        // the model's decimals globally — unless the receiver chains to a specific
+        // Property() call, which scopes it to that property.
         if (IsModelMetadataReceiver(invocation, locals, cancellationToken))
         {
-            scan.GlobalDecimalConfigured = true;
+            var metadataProperty = FindCallInReceiverChain(invocation, "Property");
+            if (metadataProperty != null &&
+                ExtractPropertyName(metadataProperty, locals.SemanticModel, cancellationToken) is { } metadataName)
+            {
+                var metadataContext = ResolvePropertyContext(metadataProperty, locals, cancellationToken);
+                RecordConfiguration(scan, metadataContext, metadataName, configured: true);
+            }
+            else
+            {
+                scan.GlobalDecimalConfigured = true;
+            }
+
             return;
         }
 
@@ -1939,9 +1959,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 // Resolve the aliased symbol at the CAPTURE position, not the
                 // use site: a reassignment between capture and use must not
                 // retarget the builder this local already holds.
-                return IsRooted(
-                    SemanticModel.GetSymbolInfo(identifier, CancellationToken).Symbol,
-                    write.SpanStart, modelBuilderOnly, visiting);
+                var target = SemanticModel.GetSymbolInfo(identifier, CancellationToken).Symbol;
+                // Self-assignment (p = p.IsRequired()): the RHS reference is not a
+                // cycle — resolve the earlier reaching write.
+                if (target != null && visiting.Contains(target))
+                    visiting.Remove(target);
+
+                return IsRooted(target, write.SpanStart, modelBuilderOnly, visiting);
             }
 
             if (write is InvocationExpressionSyntax call)
@@ -1959,9 +1983,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 var callRoot = ExtractRootIdentifier(call);
                 if (callRoot != null)
                 {
-                    return IsRooted(
-                        SemanticModel.GetSymbolInfo(callRoot, CancellationToken).Symbol,
-                        write.SpanStart, modelBuilderOnly, visiting);
+                    var rootSymbol = SemanticModel.GetSymbolInfo(callRoot, CancellationToken).Symbol;
+                    // Self-assignment (p = p.IsRequired()): resolve the earlier
+                    // reaching write, not a cycle.
+                    if (rootSymbol != null && visiting.Contains(rootSymbol))
+                        visiting.Remove(rootSymbol);
+
+                    return IsRooted(rootSymbol, write.SpanStart, modelBuilderOnly, visiting);
                 }
             }
 
@@ -2172,7 +2200,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             {
                 var target = SemanticModel.GetSymbolInfo(fluentRoot, CancellationToken).Symbol;
                 if (target is ILocalSymbol)
+                {
+                    // Self-assignment (p = p.IsRequired()): resolve the earlier
+                    // reaching write, not a cycle.
+                    visiting.Remove(target);
                     return ResolveLocal(target, fluentRoot.SpanStart, visiting);
+                }
             }
 
             return LocalResolution.NotTracked;
@@ -2189,10 +2222,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 return false;
 
             var returnType = SemanticModel.GetTypeInfo(invocation, CancellationToken).Type;
+            System.Console.Error.WriteLine($"fluent check: {methodName} -> {returnType?.ToDisplayString() ?? "null"} ef={IsEfBuilderType(returnType)}");
             return IsEfBuilderType(returnType);
         }
     }
-
 
     private static PropertyContext ResolvePropertyContext(
         InvocationExpressionSyntax propertyCall,

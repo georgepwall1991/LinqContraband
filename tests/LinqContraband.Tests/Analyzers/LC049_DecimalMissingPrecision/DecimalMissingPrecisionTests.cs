@@ -151,6 +151,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
         public PropertyBuilder HasConversion<TConversion>() => this;
         public PropertyBuilder HasMaxLength(int maxLength) => this;
         public PropertyBuilder IsRequired() => this;
+        public Microsoft.EntityFrameworkCore.Metadata.IMutableProperty Metadata => null;
     }
 }
 
@@ -4234,6 +4235,113 @@ namespace NsB
         }
     }
 " + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_MetadataSetterOnProperty_ShouldNotTrigger()
+    {
+        // Property(o => o.Price).Metadata.SetPrecision(18) scopes to Price only.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).Metadata.SetPrecision(18);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+        public decimal {|LC049:Tax|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_SelfAssignedFluentBuilder_ShouldNotTrigger()
+    {
+        // p = p.IsRequired() reassigns the same builder; the RHS resolves the
+        // earlier reaching write.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price);
+            p = p.IsRequired();
+            p.HasPrecision(18, 4);
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_OwnedArgumentFromEntityLocal_ShouldNotTrigger()
+    {
+        // order.OwnsOne(o => o.Total) targets the owned navigation even though the
+        // root local is an entity builder.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var order = modelBuilder.Entity<Order>();
+            ConfigureMoney(order.OwnsOne(o => o.Total));
+        }
+
+        private static void ConfigureMoney(OwnedNavigationBuilder<Order, Money> builder)
+        {
+            builder.Property(m => m.Amount).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+        public Money Tax { get; set; }
+    }
+
+    [Owned]
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_ReincludedAfterIgnore_ShouldTrigger()
+    {
+        // Ignore(o => o.Price) then Property(o => o.Price) maps the property again;
+        // it still needs precision.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Ignore(o => o.Price);
+            modelBuilder.Entity<Order>().Property(o => o.Price);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);

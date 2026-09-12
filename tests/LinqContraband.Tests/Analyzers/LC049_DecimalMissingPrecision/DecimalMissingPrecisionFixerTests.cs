@@ -34,6 +34,7 @@ namespace Microsoft.EntityFrameworkCore
         protected virtual void OnModelCreating(ModelBuilder modelBuilder) {}
     }
     public enum EntityState { Detached, Unchanged }
+    public class IndexAttribute : System.Attribute {}
     public class DbSet<T> where T : class {}
     public class ModelBuilder {}
 }
@@ -323,6 +324,38 @@ namespace TestNamespace
         public int Id { get; set; }
         public decimal Price { get; set; }
         public EntityState State { get; set; }
+    }
+}
+" + Mocks;
+
+        var fixedText = await ApplySingleFixAsync(source);
+
+        Assert.DoesNotContain("using Microsoft.EntityFrameworkCore;", fixedText);
+        Assert.Contains("Microsoft.EntityFrameworkCore.Precision", fixedText);
+    }
+
+    [Fact]
+    public async Task Fixer_ShouldKeepQualifiedAttribute_WhenAttributeSuffixCollides()
+    {
+        // [Index] binds Custom.IndexAttribute; importing EF Core would make it
+        // ambiguous with Microsoft.EntityFrameworkCore.IndexAttribute.
+        var source = @"
+using Custom;
+namespace Custom
+{
+    public class IndexAttribute : System.Attribute {}
+}
+namespace TestNamespace
+{
+    public class MyDbContext : Microsoft.EntityFrameworkCore.DbContext
+    {
+        public Microsoft.EntityFrameworkCore.DbSet<Order> Orders { get; set; }
+    }
+    [Index]
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
     }
 }
 " + Mocks;
