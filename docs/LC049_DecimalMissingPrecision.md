@@ -24,8 +24,8 @@ LC049 does not report when precision is established by any of:
 - `[Precision(p, s)]` on the property
 - `[Column(TypeName = "...")]` on the property
 - `[NotMapped]` on the property or navigation, or `Ignore(...)` in fluent configuration
-- `Property(e => e.X).HasPrecision(...)`, `.HasColumnType(...)`, or `.HasConversion<...>()` in `OnModelCreating`, `ConfigureConventions`, or an `IEntityTypeConfiguration<T>` (including explicit interface implementations)
-- `modelBuilder.Properties<decimal>().HavePrecision(...)` / `HaveColumnType(...)` / `HaveConversion<...>()`, or the same in `ConfigureConventions` — including conventions inherited from a base `DbContext`
+- `Property(e => e.X).HasPrecision(...)`, `.HasColumnType(...)`, or `.HasConversion<...>()` in `OnModelCreating`, `ConfigureConventions`, or an `IEntityTypeConfiguration<T>` that the context actually applies via `ApplyConfiguration`/`ApplyConfigurationsFromAssembly` (including explicit interface implementations)
+- `modelBuilder.Properties<decimal>().HavePrecision(...)` / `HaveColumnType(...)` / `HaveConversion<...>()`, or the same in `ConfigureConventions` — including conventions inherited from a base `DbContext`. `Properties<decimal?>()` covers only `decimal?` properties.
 - `modelBuilder.Ignore<T>()` removes the entity from the model entirely
 - String-based configuration (`Property("Price")`, `Entity("Namespace.Order")`) and `nameof` property references
 - Single-assignment builder locals for both entity builders (`var order = modelBuilder.Entity<Order>(); order.Property(...)`) and property builders (`var price = ...Property(...); price.HasPrecision(...)`)

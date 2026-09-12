@@ -10,6 +10,7 @@ using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Editing;
+using Microsoft.CodeAnalysis.Simplification;
 
 namespace LinqContraband.Analyzers.LC049_DecimalMissingPrecision;
 
@@ -78,14 +79,20 @@ public sealed class DecimalMissingPrecisionFixer : CodeFixProvider
         editor.ReplaceNode(propertyDecl, newProperty);
         editor.EnsureUsing("Microsoft.EntityFrameworkCore");
 
-        return editor.GetChangedDocument();
+        // Reduce the Simplifier annotation so the attribute renders as [Precision(18, 2)]
+        // when the name binds cleanly, or stays qualified when an alias or a colliding
+        // PrecisionAttribute would otherwise break the reference.
+        var changed = editor.GetChangedDocument();
+        return await Simplifier.ReduceAsync(changed, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     private static AttributeListSyntax BuildPrecisionAttributeList()
     {
         return SyntaxFactory.AttributeList(
             SyntaxFactory.SingletonSeparatedList(
-                SyntaxFactory.Attribute(SyntaxFactory.IdentifierName("Precision"))
+                SyntaxFactory.Attribute(
+                    SyntaxFactory.ParseName("global::Microsoft.EntityFrameworkCore.Precision")
+                        .WithAdditionalAnnotations(Simplifier.Annotation))
                     .WithArgumentList(SyntaxFactory.AttributeArgumentList(
                         SyntaxFactory.SeparatedList(new[]
                         {

@@ -69,6 +69,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            // EF only applies a configuration class when the context asks for it:
+            // ApplyConfiguration(new X()) / ApplyConfiguration<T>() or
+            // ApplyConfigurationsFromAssembly(...). An unused declaration configures nothing.
+            if (!scan.AppliesAllConfigurations &&
+                !scan.AppliedConfigTypes.Contains(type) &&
+                (type.ContainingAssembly == null ||
+                 !scan.AppliedAssemblies.Contains(type.ContainingAssembly)))
+                continue;
+
             foreach (var iface in type.AllInterfaces)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -142,6 +151,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     RecordIgnore(invocation, compilationModel, configuredEntityType,
                         builderLocals, scan, semanticModel, cancellationToken);
                     break;
+
+                case "ApplyConfiguration":
+                    RecordApplyConfiguration(invocation, compilationModel, scan,
+                        semanticModel, cancellationToken);
+                    break;
+
+                case "ApplyConfigurationsFromAssembly":
+                    RecordApplyConfigurationsFromAssembly(invocation, compilationModel, scan,
+                        semanticModel, cancellationToken);
+                    break;
             }
         }
     }
@@ -156,9 +175,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         CancellationToken cancellationToken)
     {
         // modelBuilder.Properties<decimal>().HavePrecision(...) configures every decimal column.
-        if (IsGlobalDecimalConfiguration(invocation, semanticModel, cancellationToken))
+        var globalTarget = GetGlobalConventionTarget(invocation, semanticModel, cancellationToken);
+        if (globalTarget == GlobalConventionTarget.Decimal)
         {
-            scan.HasGlobalDecimalConfiguration = true;
+            scan.GlobalDecimalConfigured = true;
+            return;
+        }
+
+        if (globalTarget == GlobalConventionTarget.NullableDecimal)
+        {
+            scan.GlobalNullableDecimalConfigured = true;
             return;
         }
 
@@ -256,7 +282,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             scan.AmbiguousConfiguredNames.Add(propertyName);
     }
 
-    private static bool IsGlobalDecimalConfiguration(
+    private enum GlobalConventionTarget
+    {
+        None,
+        Decimal,
+        NullableDecimal
+    }
+
+    private static GlobalConventionTarget GetGlobalConventionTarget(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
         CancellationToken cancellationToken)
@@ -265,8 +298,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         var current = invocation;
         while (true)
         {
-            if (IsPropertiesOfDecimalCall(current, semanticModel, cancellationToken))
-                return true;
+            var target = GetPropertiesConventionTarget(current, semanticModel, cancellationToken);
+            if (target != GlobalConventionTarget.None)
+                return target;
 
             if (current.Expression is MemberAccessExpressionSyntax memberAccess &&
                 memberAccess.Expression is InvocationExpressionSyntax inner)
@@ -275,26 +309,92 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 continue;
             }
 
-            return false;
+            return GlobalConventionTarget.None;
         }
     }
 
-    private static bool IsPropertiesOfDecimalCall(
+    private static GlobalConventionTarget GetPropertiesConventionTarget(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
         CancellationToken cancellationToken)
     {
         if (invocation.Expression is not MemberAccessExpressionSyntax memberAccess)
-            return false;
+            return GlobalConventionTarget.None;
 
         if (memberAccess.Name is not GenericNameSyntax generic || generic.Identifier.Text != "Properties")
-            return false;
+            return GlobalConventionTarget.None;
 
         if (generic.TypeArgumentList.Arguments.Count != 1)
-            return false;
+            return GlobalConventionTarget.None;
 
         var type = ResolveTypeSyntax(generic.TypeArgumentList.Arguments[0], null, semanticModel, cancellationToken);
-        return type != null && IsDecimal(type);
+        if (type == null)
+            return GlobalConventionTarget.None;
+
+        // Properties<decimal>() and Properties<decimal?>() configure distinct CLR types.
+        if (type.SpecialType == SpecialType.System_Decimal)
+            return GlobalConventionTarget.Decimal;
+
+        return IsNullableDecimal(type) ? GlobalConventionTarget.NullableDecimal : GlobalConventionTarget.None;
+    }
+
+    private static void RecordApplyConfiguration(
+        InvocationExpressionSyntax invocation,
+        CompilationModel compilationModel,
+        ConfigurationScan scan,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        // modelBuilder.ApplyConfiguration(new OrderConfiguration())
+        // modelBuilder.ApplyConfiguration<OrderConfiguration>()
+        if (invocation.Expression is MemberAccessExpressionSyntax memberAccess &&
+            memberAccess.Name is GenericNameSyntax generic &&
+            generic.TypeArgumentList.Arguments.Count == 1)
+        {
+            var configType = ResolveTypeSyntax(generic.TypeArgumentList.Arguments[0], compilationModel,
+                semanticModel, cancellationToken);
+            if (configType != null)
+                scan.AppliedConfigTypes.Add(configType);
+            else
+                scan.AppliesAllConfigurations = true;
+            return;
+        }
+
+        if (invocation.ArgumentList.Arguments.Count == 1 &&
+            invocation.ArgumentList.Arguments[0].Expression is ObjectCreationExpressionSyntax creation)
+        {
+            var configType = ResolveTypeSyntax(creation.Type, compilationModel,
+                semanticModel, cancellationToken);
+            if (configType != null)
+                scan.AppliedConfigTypes.Add(configType);
+            else
+                scan.AppliesAllConfigurations = true;
+            return;
+        }
+
+        // Implicit object creation (new()) or an unresolvable argument: stay conservative.
+        scan.AppliesAllConfigurations = true;
+    }
+
+    private static void RecordApplyConfigurationsFromAssembly(
+        InvocationExpressionSyntax invocation,
+        CompilationModel compilationModel,
+        ConfigurationScan scan,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        // modelBuilder.ApplyConfigurationsFromAssembly(typeof(Order).Assembly)
+        if (invocation.ArgumentList.Arguments.Count >= 1 &&
+            invocation.ArgumentList.Arguments[0].Expression is TypeOfExpressionSyntax typeOf &&
+            ResolveTypeSyntax(typeOf.Type, compilationModel, semanticModel, cancellationToken) is
+                { ContainingAssembly: { } assembly })
+        {
+            scan.AppliedAssemblies.Add(assembly);
+            return;
+        }
+
+        // Assembly.GetExecutingAssembly() and friends: assume the current assembly.
+        scan.AppliedAssemblies.Add(compilationModel.Compilation.Assembly);
     }
 
     private static InvocationExpressionSyntax? FindCallInReceiverChain(
@@ -421,6 +521,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             };
         }
 
+        // modelBuilder.Entity<T>(b => b.Property(...)): the callback parameter targets T.
+        var enclosingEntityCall = FindEnclosingEntityCall(propertyCall);
+        if (enclosingEntityCall != null)
+        {
+            return new PropertyContext
+            {
+                EntityType = ResolveEntityTypeArgument(enclosingEntityCall, compilationModel,
+                    semanticModel, cancellationToken)
+            };
+        }
+
         // A single-assignment builder local (var order = modelBuilder.Entity<Order>(); order.Property(...)).
         var root = ExtractRootIdentifier(propertyCall);
         if (root != null)
@@ -443,6 +554,27 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         // Inside IEntityTypeConfiguration<T>.Configure the builder targets T.
         return new PropertyContext { EntityType = configuredEntityType };
+    }
+
+    private static InvocationExpressionSyntax? FindEnclosingEntityCall(SyntaxNode node)
+    {
+        var current = node.Parent;
+        while (current != null)
+        {
+            if (current is LambdaExpressionSyntax lambda &&
+                lambda.Parent is ArgumentSyntax argument &&
+                argument.Parent is ArgumentListSyntax argumentList &&
+                argumentList.Parent is InvocationExpressionSyntax entityCall &&
+                entityCall.Expression is MemberAccessExpressionSyntax entityAccess &&
+                entityAccess.Name.Identifier.Text == "Entity")
+            {
+                return entityCall;
+            }
+
+            current = current.Parent;
+        }
+
+        return null;
     }
 
     private static INamedTypeSymbol? ResolveOwnerEntity(

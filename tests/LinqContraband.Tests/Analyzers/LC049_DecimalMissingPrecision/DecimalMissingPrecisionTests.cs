@@ -51,10 +51,15 @@ namespace Microsoft.EntityFrameworkCore
     public class ModelBuilder
     {
         public EntityTypeBuilder<T> Entity<T>() where T : class => new EntityTypeBuilder<T>();
+        public EntityTypeBuilder<T> Entity<T>(Action<EntityTypeBuilder<T>> buildAction) where T : class => new EntityTypeBuilder<T>();
         public EntityTypeBuilder Entity(string name) => new EntityTypeBuilder();
+        public EntityTypeBuilder Entity(string name, Action<EntityTypeBuilder> buildAction) => new EntityTypeBuilder();
         public PropertiesConfigurationBuilder<T> Properties<T>() => new PropertiesConfigurationBuilder<T>();
         public void Ignore<T>() where T : class {}
         public void Ignore(string typeName) {}
+        public void ApplyConfiguration<T>(IEntityTypeConfiguration<T> configuration) where T : class {}
+        public void ApplyConfiguration<T>() where T : class {}
+        public void ApplyConfigurationsFromAssembly(System.Reflection.Assembly assembly) {}
     }
 
     public class ModelConfigurationBuilder
@@ -373,6 +378,11 @@ namespace TestNamespace
     {
         var test = Usings + Mocks + @"
         public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfiguration(new OrderConfiguration());
+        }
     }
 
 " + OrderEntity + @"
@@ -394,6 +404,11 @@ namespace TestNamespace
     {
         var test = Usings + Mocks + @"
         public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfiguration(new OrderConfiguration());
+        }
     }
 
     public class Order
@@ -985,7 +1000,13 @@ namespace TestNamespace
     {
         var test = Usings + Mocks + @"
         public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfiguration(new OrderConfiguration());
+        }
     }
+
 
 " + OrderEntity + @"
 
@@ -1023,23 +1044,6 @@ namespace TestNamespace
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
-    [Fact]
-    public async Task TestInnocent_NullableDecimalConvention_ShouldNotTrigger()
-    {
-        var test = Usings + Mocks + @"
-        public DbSet<Order> Orders { get; set; }
-
-        protected override void OnModelCreating(ModelBuilder modelBuilder)
-        {
-            modelBuilder.Properties<decimal?>().HavePrecision(18, 4);
-        }
-    }
-
-" + OrderEntity + @"
-}";
-
-        await VerifyCS.VerifyAnalyzerAsync(test);
-    }
 
     [Fact]
     public async Task TestInnocent_HaveConversionConvention_ShouldNotTrigger()
@@ -1332,6 +1336,206 @@ namespace NsB
         }
     }
 
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    [Owned]
+" + MoneyEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+    [Fact]
+    public async Task TestCrime_UnappliedEntityTypeConfiguration_StillTriggers()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+" + OrderEntityMarked + @"
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ApplyConfigurationGeneric_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfiguration<OrderConfiguration>();
+        }
+    }
+
+" + OrderEntity + @"
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ApplyConfigurationsFromAssembly_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfigurationsFromAssembly(typeof(Order).Assembly);
+        }
+    }
+
+" + OrderEntity + @"
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_EntityBuilderCallback_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>(b => b.Property(o => o.Price).HasPrecision(18, 4));
+        }
+    }
+
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_EntityBuilderCallbackForOtherEntity_StillTriggers()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Other> Others { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Other>(b => b.Property(o => o.Price).HasPrecision(18, 4));
+        }
+    }
+
+" + OrderEntityMarked + @"
+
+    public class Other
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_NullableConventionDoesNotCoverNonNullable()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Properties<decimal?>().HavePrecision(18, 4);
+        }
+    }
+
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_NullableConventionCoversNullable()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Properties<decimal?>().HavePrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal? Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_InheritedOwnedNavigation_ShouldTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class BaseOrder
+    {
+        public Money Total { get; set; }
+    }
+
+    public class Order : BaseOrder
+    {
+        public int Id { get; set; }
+    }
+
+    [Owned]
+" + MoneyEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_NotMappedOwnerOwnedNavigation_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    [NotMapped]
     public class Order
     {
         public int Id { get; set; }

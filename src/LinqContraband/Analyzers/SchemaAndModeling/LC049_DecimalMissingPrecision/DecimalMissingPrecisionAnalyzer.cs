@@ -71,7 +71,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         ScanOnModelCreating(namedType, compilationModel, scan, context.CancellationToken);
         ScanEntityTypeConfigurations(compilationModel, scan, context.CancellationToken);
 
-        if (scan.HasGlobalDecimalConfiguration) return;
 
         ExpandOwnedEntities(entityTypes, scan, context.CancellationToken);
 
@@ -121,27 +120,37 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             cancellationToken.ThrowIfCancellationRequested();
             var entity = queue.Dequeue();
 
-            // An ignored owner never materializes its owned navigations.
-            if (scan.IgnoredEntities.Contains(entity)) continue;
-            foreach (var member in entity.GetMembers())
+            // An ignored or [NotMapped] owner never materializes its owned navigations.
+            if (scan.IgnoredEntities.Contains(entity) || HasNotMappedAttribute(entity)) continue;
+
+            // Walk the base chain: inherited navigations are mapped too.
+            var seenNavigations = new HashSet<string>(System.StringComparer.Ordinal);
+            var currentEntity = entity;
+            while (currentEntity != null && currentEntity.SpecialType != SpecialType.System_Object)
             {
-                if (member is not IPropertySymbol property ||
-                    property.IsStatic ||
-                    property.DeclaredAccessibility != Accessibility.Public ||
-                    property.Type is not INamedTypeSymbol propertyType)
-                    continue;
+                foreach (var member in currentEntity.GetMembers())
+                {
+                    if (member is not IPropertySymbol property ||
+                        !seenNavigations.Add(property.Name) ||
+                        property.IsStatic ||
+                        property.DeclaredAccessibility != Accessibility.Public ||
+                        property.Type is not INamedTypeSymbol propertyType)
+                        continue;
 
-                // A [NotMapped] or Ignore()'d navigation never materializes the owned mapping.
-                if (HasNotMappedAttribute(property) ||
-                    scan.IgnoredProperties.Contains(GetPropertyKey(entity, property.Name)))
-                    continue;
+                    // A [NotMapped] or Ignore()'d navigation never materializes the owned mapping.
+                    if (HasNotMappedAttribute(property) ||
+                        scan.IgnoredProperties.Contains(GetPropertyKey(entity, property.Name)))
+                        continue;
 
-                var ownedType = ResolveOwnedElementType(propertyType);
-                if (ownedType == null || !IsOwnedType(ownedType, scan.OwnedEntities)) continue;
+                    var ownedType = ResolveOwnedElementType(propertyType);
+                    if (ownedType == null || !IsOwnedType(ownedType, scan.OwnedEntities)) continue;
 
-                scan.AddOwnedUsage(ownedType, entity, property.Name);
-                if (entityTypes.Add(ownedType))
-                    queue.Enqueue(ownedType);
+                    scan.AddOwnedUsage(ownedType, entity, property.Name);
+                    if (entityTypes.Add(ownedType))
+                        queue.Enqueue(ownedType);
+                }
+
+                currentEntity = currentEntity.BaseType;
             }
         }
     }
@@ -201,6 +210,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 if (HasPrecisionSuppressingAttribute(property)) continue;
                 if (scan.AmbiguousConfiguredNames.Contains(property.Name)) continue;
 
+                // Properties<decimal>() and Properties<decimal?>() conventions cover
+                // exactly their own CLR type.
+                if (IsNullableDecimal(property.Type)
+                        ? scan.GlobalNullableDecimalConfigured
+                        : scan.GlobalDecimalConfigured)
+                    continue;
                 var configured = false;
                 if (isDbSetEntity)
                 {
@@ -250,6 +265,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
     {
         if (type.SpecialType == SpecialType.System_Decimal) return true;
 
+        return IsNullableDecimal(type);
+    }
+
+    private static bool IsNullableDecimal(ITypeSymbol type)
+    {
         return type is INamedTypeSymbol named &&
                named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T &&
                named.TypeArguments.Length == 1 &&
@@ -334,7 +354,19 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         public Dictionary<INamedTypeSymbol, List<(INamedTypeSymbol Owner, string Navigation)>> OwnedUsages { get; } =
             new(SymbolEqualityComparer.Default);
 
-        public bool HasGlobalDecimalConfiguration { get; set; }
+        public bool GlobalDecimalConfigured { get; set; }
+
+        public bool GlobalNullableDecimalConfigured { get; set; }
+
+        // IEntityTypeConfiguration<T> implementations only apply when the context
+        // explicitly applies them; track the proven applications.
+        public bool AppliesAllConfigurations { get; set; }
+
+        public HashSet<INamedTypeSymbol> AppliedConfigTypes { get; } =
+            new(SymbolEqualityComparer.Default);
+
+        public HashSet<IAssemblySymbol> AppliedAssemblies { get; } =
+            new(SymbolEqualityComparer.Default);
 
         public void AddOwnedUsage(INamedTypeSymbol ownedType, INamedTypeSymbol owner, string navigation)
         {
