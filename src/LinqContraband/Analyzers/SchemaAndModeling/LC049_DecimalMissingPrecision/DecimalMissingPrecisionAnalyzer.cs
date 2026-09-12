@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
+using System.Threading;
 using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -68,6 +69,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         var entityTypes = CollectDbSetEntityTypes(namedType);
 
         var scan = new ConfigurationScan();
+
+        // [EntityTypeConfiguration] on a discovered entity runs when EF maps the
+        // entity — before OnModelCreating — so its Configure executes before any
+        // fluent call and later calls override it.
+        ApplyAttributeConfigurations(entityTypes, compilationModel, scan,
+            context.CancellationToken);
+
         ScanOnModelCreating(namedType, compilationModel, scan, context.CancellationToken);
 
         // Owned types discovered late (via OwnsOne or [Owned]) may themselves carry
@@ -216,6 +224,55 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    /// <summary>
+    /// Executes [EntityTypeConfiguration] configurations for the given entities
+    /// immediately — EF runs them when the entity type is mapped, so DbSet entity
+    /// configurations precede OnModelCreating and owned-type configurations run at
+    /// the OwnsOne/OwnsMany call that discovers them.
+    /// </summary>
+    private static void ApplyAttributeConfigurations(
+        IEnumerable<INamedTypeSymbol> entityTypes,
+        CompilationModel compilationModel,
+        ConfigurationScan scan,
+        CancellationToken cancellationToken)
+    {
+        var configInterface =
+            compilationModel.Compilation.GetTypeByMetadataName("Microsoft.EntityFrameworkCore.IEntityTypeConfiguration`1");
+        if (configInterface == null)
+            return;
+
+        foreach (var entity in entityTypes)
+        {
+            foreach (var attribute in entity.GetAttributes())
+            {
+                var attributeClass = attribute.AttributeClass;
+                if (attributeClass?.Name != "EntityTypeConfigurationAttribute" ||
+                    attributeClass.ContainingNamespace?.ToString() != "Microsoft.EntityFrameworkCore")
+                    continue;
+
+                INamedTypeSymbol? configType = null;
+                if (attribute.ConstructorArguments.Length == 1 &&
+                    attribute.ConstructorArguments[0].Value is INamedTypeSymbol ctorConfig)
+                {
+                    configType = ctorConfig;
+                }
+                else if (attributeClass.IsGenericType &&
+                         attributeClass.TypeArguments.Length >= 1 &&
+                         attributeClass.TypeArguments[0] is INamedTypeSymbol genericConfig)
+                {
+                    configType = genericConfig;
+                }
+
+                if (configType == null)
+                    continue;
+
+                scan.AppliedConfigTypes.Add((configType, entity));
+                ApplyConfigurationAtCallSite(configType, entity, compilationModel, scan,
+                    cancellationToken);
+            }
+        }
+    }
+
 
     private static INamedTypeSymbol? ResolveOwnedElementType(INamedTypeSymbol propertyType)
     {
@@ -280,6 +337,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 if (property.DeclaredAccessibility != Accessibility.Public) continue;
                 if (!IsDecimal(property.Type)) continue;
                 if (HasPrecisionSuppressingAttribute(property)) continue;
+                // [NotMapped] suppresses convention mapping, but an explicit
+                // Property() call maps the property anyway — fluent wins.
+                if (HasNotMappedAttributeInChain(property) &&
+                    !IsExplicitlyIncluded(scan, entityType, current, property, isDbSetEntity, isOwned, dbSetEntities))
+                    continue;
                 // IgnoreAny<decimal>() removes the type from convention mapping —
                 // unless an explicit Property() call maps it anyway.
                 if (IsConventionIgnored(property.Type, scan) &&
@@ -493,8 +555,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             if (name == "PrecisionAttribute" && ns == "Microsoft.EntityFrameworkCore")
                 return true;
 
-            if (name == "NotMappedAttribute" && ns == "System.ComponentModel.DataAnnotations.Schema")
-                return true;
 
             if (name == "ColumnAttribute" && ns == "System.ComponentModel.DataAnnotations.Schema")
             {
@@ -513,6 +573,21 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
     {
         var key = GetPropertyKey(entityType, propertyName);
         return scan.IgnoredProperties.Contains(key) || scan.ConfiguredProperties.Contains(key);
+    }
+
+    private static bool HasNotMappedAttributeInChain(IPropertySymbol property)
+    {
+        // [NotMapped] is inherited across overrides like other mapping attributes.
+        var current = property;
+        while (current != null)
+        {
+            if (HasNotMappedAttribute(current))
+                return true;
+
+            current = current.OverriddenProperty;
+        }
+
+        return false;
     }
 
     private static bool IsConventionIgnored(ITypeSymbol type, ConfigurationScan scan)

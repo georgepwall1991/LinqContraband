@@ -84,8 +84,11 @@ public sealed class DecimalMissingPrecisionFixer : CodeFixProvider
         // EntityState collides with Microsoft.EntityFrameworkCore.EntityState).
         // Keep the qualified attribute when the import would change bindings.
         var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-        var importsEf = root?.DescendantNodes().OfType<UsingDirectiveSyntax>()
-            .Any(u => u.Name?.ToString() == "Microsoft.EntityFrameworkCore") == true;
+        // Only a compilation-unit import covers the whole file; a namespace-scoped
+        // using leaves other namespaces unimported, where EnsureUsing would add a
+        // file-level import that can ambiguate existing names.
+        var importsEf = root is CompilationUnitSyntax unit &&
+            unit.Usings.Any(u => u.Name?.ToString() == "Microsoft.EntityFrameworkCore");
         if (!importsEf && await WouldIntroduceAmbiguity(document, cancellationToken).ConfigureAwait(false))
         {
             return editor.GetChangedDocument();
@@ -152,14 +155,22 @@ public sealed class DecimalMissingPrecisionFixer : CodeFixProvider
         var invokedExtensionNames = new HashSet<string>(StringComparer.Ordinal);
         foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
-            if (invocation.Expression is not MemberAccessExpressionSyntax access)
+            // query.ToListAsync() and query?.ToListAsync() both bind extensions;
+            // the conditional form uses a MemberBindingExpressionSyntax.
+            var invokedName = invocation.Expression switch
+            {
+                MemberAccessExpressionSyntax access => access.Name.Identifier.Text,
+                MemberBindingExpressionSyntax binding => binding.Name.Identifier.Text,
+                _ => null
+            };
+            if (invokedName == null)
                 continue;
 
             if (semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol
                     is IMethodSymbol { MethodKind: MethodKind.ReducedExtension } method &&
                 method.ContainingNamespace?.ToString() != "Microsoft.EntityFrameworkCore")
             {
-                invokedExtensionNames.Add(access.Name.Identifier.Text);
+                invokedExtensionNames.Add(invokedName);
             }
         }
 

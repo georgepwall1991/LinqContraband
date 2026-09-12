@@ -82,6 +82,7 @@ namespace Microsoft.EntityFrameworkCore
         public PropertiesConfigurationBuilder<T> Properties<T>() => new PropertiesConfigurationBuilder<T>();
         public PropertiesConfigurationBuilder<object> Properties(Type type) => new PropertiesConfigurationBuilder<object>();
         public void IgnoreAny<T>() {}
+        public void IgnoreAny(Type type) {}
     }
 
     public static class RelationalPropertyBuilderExtensions
@@ -4681,6 +4682,173 @@ namespace NsB
         public void Configure(EntityTypeBuilder<Order> builder)
         {
             builder.Ignore(o => o.Price);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_MetadataSetterOnUnrelatedBuilder_ShouldTrigger()
+    {
+        // A metadata setter on a different ModelBuilder configures nothing in this
+        // context — Order.Price still warns.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var other = new ModelBuilder();
+            other.Entity<Order>().Property(o => o.Price).Metadata.SetPrecision(18);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_MetadataAliasScoped_ShouldNotTrigger()
+    {
+        // var p = builder.Property(o => o.Price).Metadata; p.SetPrecision(18)
+        // scopes to Price; unrelated decimals still warn.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price).Metadata;
+            p.SetPrecision(18);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+        public decimal {|LC049:Tax|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_RepeatedAssemblyApplication_ShouldNotTrigger()
+    {
+        // A second unfiltered ApplyConfigurationsFromAssembly re-executes the
+        // configuration's Ignore, leaving Price unmapped.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfigurationsFromAssembly(typeof(MyDbContext).Assembly);
+            modelBuilder.Entity<Order>().Property(o => o.Price);
+            modelBuilder.ApplyConfigurationsFromAssembly(typeof(MyDbContext).Assembly);
+        }
+    }
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Ignore(o => o.Price);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_AttributeConfigIgnoreThenFluentRemap_ShouldTrigger()
+    {
+        // [EntityTypeConfiguration] runs when EF maps the entity — before
+        // OnModelCreating — so the later Property() remaps Price without precision.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price);
+        }
+    }
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Ignore(o => o.Price);
+        }
+    }
+
+    [EntityTypeConfiguration(typeof(OrderConfiguration))]
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_NotMappedThenExplicitProperty_ShouldTrigger()
+    {
+        // Fluent Property() overrides [NotMapped]: the property maps and still
+        // needs precision.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        [NotMapped]
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_IgnoreAnyTypeOf_ShouldNotTrigger()
+    {
+        // configurationBuilder.IgnoreAny(typeof(decimal)) excludes decimal from
+        // convention mapping — no implicit column exists.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            configurationBuilder.IgnoreAny(typeof(decimal));
         }
     }
 

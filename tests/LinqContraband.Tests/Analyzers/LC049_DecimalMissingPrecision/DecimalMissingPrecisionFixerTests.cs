@@ -409,6 +409,82 @@ namespace TestNamespace
 
 
     [Fact]
+    public async Task Fixer_ShouldKeepQualifiedAttribute_WhenConditionalExtensionCollides()
+    {
+        // query?.ToListAsync() binds OtherLib's extension through a conditional
+        // access; importing EF Core would make it ambiguous.
+        var source = @"
+using OtherLib;
+namespace OtherLib
+{
+    public static class OtherQueryableExtensions
+    {
+        public static System.Collections.Generic.List<T> ToListAsync<T>(
+            this System.Linq.IQueryable<T> source) => null;
+    }
+}
+namespace TestNamespace
+{
+    public class MyDbContext : Microsoft.EntityFrameworkCore.DbContext
+    {
+        public Microsoft.EntityFrameworkCore.DbSet<Order> Orders { get; set; }
+
+        public object Load(System.Linq.IQueryable<Order> query) => query?.ToListAsync();
+    }
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}
+" + Mocks;
+
+        var fixedText = await ApplySingleFixAsync(source);
+
+        Assert.DoesNotContain("using Microsoft.EntityFrameworkCore;", fixedText);
+        Assert.Contains("Microsoft.EntityFrameworkCore.Precision", fixedText);
+    }
+
+    [Fact]
+    public async Task Fixer_ShouldKeepQualifiedAttribute_WhenImportIsNamespaceScoped()
+    {
+        // An EF import inside namespace A does not cover namespace B; adding a
+        // file-level import would ambiguate B's EntityState reference.
+        var source = @"
+namespace A
+{
+    using Microsoft.EntityFrameworkCore;
+    public class Holder
+    {
+        public DbSet<int> Set { get; set; }
+    }
+}
+namespace B
+{
+    public enum EntityState { Draft, Active }
+    public class MyDbContext : Microsoft.EntityFrameworkCore.DbContext
+    {
+        public Microsoft.EntityFrameworkCore.DbSet<Order> Orders { get; set; }
+    }
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+        public EntityState State { get; set; }
+    }
+}
+" + Mocks;
+
+        var fixedText = await ApplySingleFixAsync(source);
+
+        // The only EF using is the pre-existing namespace-scoped one; no
+        // file-level import was added.
+        Assert.Equal(1, CountOccurrences(fixedText, "using Microsoft.EntityFrameworkCore;"));
+        Assert.Contains("Microsoft.EntityFrameworkCore.Precision", fixedText);
+    }
+
+
+    [Fact]
     public async Task FixAll_BatchFixer_ShouldFixMultipleDecimals()
     {
         var test = @"

@@ -279,7 +279,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     {
                         var ownedType = ResolveOwnedType(invocation, locals, cancellationToken);
                         if (ownedType != null)
+                        {
                             scan.OwnedEntities.Add(ownedType);
+                            // EF maps the owned type at this call: its
+                            // [EntityTypeConfiguration] runs now, before anything
+                            // chained after the invocation.
+                            ApplyAttributeConfigurations(new[] { ownedType },
+                                compilationModel, scan, cancellationToken);
+                        }
                     }
 
                     // A method-group callback (OwnsOne(o => o.Total, ConfigureOwned))
@@ -394,6 +401,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 semanticModel, cancellationToken) is { } ignored)
         {
             scan.IgnoredConventionTypes.Add(ignored);
+            return;
+        }
+
+        // configurationBuilder.IgnoreAny(typeof(decimal)) — the Type overload
+        // excludes the CLR type the same way.
+        if (invocation.ArgumentList.Arguments.Count == 1 &&
+            invocation.ArgumentList.Arguments[0].Expression is TypeOfExpressionSyntax typeOf &&
+            ResolveTypeSyntax(typeOf.Type, compilationModel, semanticModel, cancellationToken)
+                is { } ignoredType)
+        {
+            scan.IgnoredConventionTypes.Add(ignoredType);
         }
     }
 
@@ -891,6 +909,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         // Property() call, which scopes it to that property.
         if (IsModelMetadataReceiver(invocation, locals, cancellationToken))
         {
+            // Metadata setters on an unrelated model (new ModelBuilder(), another
+            // context's builder) configure nothing here.
+            if (!locals.IsBuilderRooted(invocation))
+                return;
+
             var metadataProperty = FindCallInReceiverChain(invocation, "Property") ??
                                    FindCallInReceiverChain(invocation, "FindProperty");
             if (metadataProperty != null &&
@@ -1365,15 +1388,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return;
 
         // EF applies the discovered configurations at the call site, so scan them
-        // in order: a later Entity<T>().Property(...) remaps what they ignored.
+        // in order: a later Entity<T>().Property(...) remaps what they ignored, and
+        // a repeated call re-executes the same configurations.
         var appliedBefore = scan.AppliedConfigTypes.Count;
-        var assembliesBefore = new HashSet<IAssemblySymbol>(scan.AppliedAssemblies,
-            SymbolEqualityComparer.Default);
         var filteredBefore = scan.FilteredAssemblies.Count;
+        var callAssemblies = new List<IAssemblySymbol>();
 
         if (invocation.ArgumentList.Arguments.Count == 0)
         {
             scan.AppliedAssemblies.Add(compilationModel.Compilation.Assembly);
+            callAssemblies.Add(compilationModel.Compilation.Assembly);
         }
         else
         {
@@ -1390,25 +1414,35 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     // Unanalyzable predicate: assume everything in the assembly applies.
                     AddAssemblyArgument(assemblyArgument, compilationModel, scan, semanticModel,
                         cancellationToken);
+                    if (ResolveAssemblyArgument(assemblyArgument, compilationModel,
+                            semanticModel, cancellationToken) is { } fallbackAssembly)
+                    {
+                        callAssemblies.Add(fallbackAssembly);
+                    }
                 }
             }
             else
             {
                 AddAssemblyArgument(assemblyArgument, compilationModel, scan, semanticModel,
                     cancellationToken);
+                if (ResolveAssemblyArgument(assemblyArgument, compilationModel,
+                        semanticModel, cancellationToken) is { } resolved)
+                {
+                    callAssemblies.Add(resolved);
+                }
             }
         }
 
         ApplyAssemblyConfigurationsAtCallSite(compilationModel, scan, appliedBefore,
-            assembliesBefore, filteredBefore, cancellationToken);
+            filteredBefore, callAssemblies, cancellationToken);
     }
 
     private static void ApplyAssemblyConfigurationsAtCallSite(
         CompilationModel compilationModel,
         ConfigurationScan scan,
         int appliedBefore,
-        HashSet<IAssemblySymbol> assembliesBefore,
         int filteredBefore,
+        List<IAssemblySymbol> callAssemblies,
         CancellationToken cancellationToken)
     {
         var configInterface =
@@ -1424,21 +1458,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 cancellationToken);
         }
 
-        // Newly applied assemblies (unfiltered): every instantiable configuration
-        // in them runs now.
-        var newAssemblies = new List<IAssemblySymbol>();
-        foreach (var assembly in scan.AppliedAssemblies)
-        {
-            if (!assembliesBefore.Contains(assembly))
-                newAssemblies.Add(assembly);
-        }
-
-        // Newly filtered assemblies: everything except the exclusions runs now.
-        var newFiltered = new List<(IAssemblySymbol Assembly, List<INamedTypeSymbol> Excluded)>();
+        // Filtered assemblies recorded during this call: everything except the
+        // exclusions runs now.
+        var callFiltered = new List<(IAssemblySymbol Assembly, List<INamedTypeSymbol> Excluded)>();
         for (var index = filteredBefore; index < scan.FilteredAssemblies.Count; index++)
-            newFiltered.Add(scan.FilteredAssemblies[index]);
+            callFiltered.Add(scan.FilteredAssemblies[index]);
 
-        if (newAssemblies.Count == 0 && newFiltered.Count == 0)
+        if (callAssemblies.Count == 0 && callFiltered.Count == 0)
             return;
 
         foreach (var type in compilationModel.GetAllTypes(cancellationToken))
@@ -1446,7 +1472,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             cancellationToken.ThrowIfCancellationRequested();
 
             var applies = false;
-            foreach (var assembly in newAssemblies)
+            foreach (var assembly in callAssemblies)
             {
                 if (SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, assembly))
                 {
@@ -1457,7 +1483,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             if (!applies)
             {
-                foreach (var (assembly, excluded) in newFiltered)
+                foreach (var (assembly, excluded) in callFiltered)
                 {
                     if (SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, assembly) &&
                         !excluded.Contains(type))
@@ -2052,7 +2078,20 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             foreach (var syntaxRef in local.DeclaringSyntaxReferences)
             {
-                if (syntaxRef.GetSyntax(CancellationToken) is VariableDeclaratorSyntax declarator &&
+                var declared = syntaxRef.GetSyntax(CancellationToken);
+
+                // foreach (var p in modelBuilder.Model.GetEntityTypes()) — the loop
+                // variable's reaching write is the iterated expression.
+                if (declared is ForEachStatementSyntax forEach &&
+                    forEach.Expression.SpanStart < position &&
+                    IsExecuted(forEach))
+                {
+                    best = forEach.Expression;
+                    bestPosition = forEach.Expression.SpanStart;
+                    continue;
+                }
+
+                if (declared is VariableDeclaratorSyntax declarator &&
                     declarator.Initializer?.Value is { } initializer &&
                     initializer.SpanStart < position &&
                     IsExecuted(declarator))
@@ -2202,6 +2241,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     visiting.Remove(target);
 
                 return IsRooted(target, write.SpanStart, modelBuilderOnly, visiting);
+            }
+
+            if (write is MemberAccessExpressionSyntax metadataWrite &&
+                metadataWrite.Name.Identifier.Text == "Metadata")
+            {
+                // var p = builder.Property(o => o.Price).Metadata — the alias holds
+                // the property's metadata; provenance follows the builder chain.
+                write = metadataWrite.Expression;
             }
 
             if (write is InvocationExpressionSyntax call)
@@ -2354,6 +2401,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     return ResolveLocal(target, write.SpanStart, visiting);
 
                 return LocalResolution.NotTracked;
+            }
+
+            // var p = builder.Property(o => o.Price).Metadata — the alias holds the
+            // property's metadata; resolve through the builder chain.
+            if (write is MemberAccessExpressionSyntax metadataAlias &&
+                metadataAlias.Name.Identifier.Text == "Metadata")
+            {
+                write = metadataAlias.Expression;
             }
 
             if (write is not InvocationExpressionSyntax initializer)
