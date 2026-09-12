@@ -69,11 +69,19 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
         var scan = new ConfigurationScan();
         ScanOnModelCreating(namedType, compilationModel, scan, context.CancellationToken);
-        CollectAttributeAppliedConfigurations(entityTypes, scan);
-        ScanEntityTypeConfigurations(compilationModel, scan, context.CancellationToken);
 
-
-        ExpandOwnedEntities(entityTypes, scan, context.CancellationToken);
+        // Owned types discovered late (via OwnsOne or [Owned]) may themselves carry
+        // [EntityTypeConfiguration] attributes or declare further owned navigations,
+        // so collect, scan, and expand until the entity set stops growing.
+        while (true)
+        {
+            var before = entityTypes.Count;
+            CollectAttributeAppliedConfigurations(entityTypes, scan);
+            ScanEntityTypeConfigurations(compilationModel, scan, context.CancellationToken);
+            ExpandOwnedEntities(entityTypes, scan, context.CancellationToken);
+            if (entityTypes.Count == before)
+                break;
+        }
 
         foreach (var entityType in entityTypes)
         {
@@ -173,12 +181,26 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     attributeClass.ContainingNamespace?.ToString() != "Microsoft.EntityFrameworkCore")
                     continue;
 
+                // [EntityTypeConfiguration(typeof(OrderConfiguration))]
                 if (attribute.ConstructorArguments.Length == 1 &&
                     attribute.ConstructorArguments[0].Value is INamedTypeSymbol configType)
+                {
                     scan.AppliedConfigTypes.Add(configType);
+                    continue;
+                }
+
+                // [EntityTypeConfiguration<OrderConfiguration, Order>] (EF Core 10):
+                // the configuration type is the first generic argument.
+                if (attributeClass.IsGenericType &&
+                    attributeClass.TypeArguments.Length >= 1 &&
+                    attributeClass.TypeArguments[0] is INamedTypeSymbol genericConfig)
+                {
+                    scan.AppliedConfigTypes.Add(genericConfig);
+                }
             }
         }
     }
+
 
     private static INamedTypeSymbol? ResolveOwnedElementType(INamedTypeSymbol propertyType)
     {
@@ -505,6 +527,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
         public bool GlobalDecimalConfigured { get; set; }
 
+        // Recursion stack for source helper methods: (method, entity context). A
+        // helper may be scanned once per context, so shared helpers called for
+        // different entities each record their configuration.
+        public HashSet<(IMethodSymbol, INamedTypeSymbol?)> VisitingHelpers { get; } =
+            new(HelperKeyComparer.Instance);
+
         public bool GlobalNullableDecimalConfigured { get; set; }
 
         // IEntityTypeConfiguration<T> implementations only apply when the context
@@ -522,10 +550,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         public HashSet<IAssemblySymbol> AppliedAssemblies { get; } =
             new(SymbolEqualityComparer.Default);
 
-        // Source helper methods already scanned, so recursive configuration helpers
-        // terminate.
-        public HashSet<IMethodSymbol> VisitedHelpers { get; } =
-            new(SymbolEqualityComparer.Default);
 
         public void AddOwnedUsage(INamedTypeSymbol ownedType, INamedTypeSymbol owner, string navigation)
         {
@@ -536,6 +560,25 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             }
 
             usages.Add((owner, navigation));
+        }
+    }
+
+    private sealed class HelperKeyComparer
+        : IEqualityComparer<(IMethodSymbol, INamedTypeSymbol?)>
+    {
+        public static readonly HelperKeyComparer Instance = new();
+
+        public bool Equals((IMethodSymbol, INamedTypeSymbol?) x, (IMethodSymbol, INamedTypeSymbol?) y)
+        {
+            return SymbolEqualityComparer.Default.Equals(x.Item1, y.Item1) &&
+                   SymbolEqualityComparer.Default.Equals(x.Item2, y.Item2);
+        }
+
+        public int GetHashCode((IMethodSymbol, INamedTypeSymbol?) obj)
+        {
+            return (SymbolEqualityComparer.Default.GetHashCode(obj.Item1),
+                    obj.Item2 == null ? 0 : SymbolEqualityComparer.Default.GetHashCode(obj.Item2))
+                .GetHashCode();
         }
     }
 }

@@ -333,15 +333,29 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             }
         }
 
-        if (!rooted || !scan.VisitedHelpers.Add(method.OriginalDefinition))
+        if (!rooted)
             return;
 
-        foreach (var syntaxRef in method.DeclaringSyntaxReferences)
+        // Recursion guard keyed by (method, entity context): the same helper may be
+        // scanned once per context, and the key is removed after scanning so
+        // repeated independent calls still apply.
+        var key = (method.OriginalDefinition, entityContext);
+        if (!scan.VisitingHelpers.Add(key))
+            return;
+
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var helperSyntax = syntaxRef.GetSyntax(cancellationToken);
-            ProcessConfigurationSyntax(helperSyntax, compilationModel, entityContext, scan,
-                cancellationToken);
+            foreach (var syntaxRef in method.DeclaringSyntaxReferences)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var helperSyntax = syntaxRef.GetSyntax(cancellationToken);
+                ProcessConfigurationSyntax(helperSyntax, compilationModel, entityContext, scan,
+                    cancellationToken);
+            }
+        }
+        finally
+        {
+            scan.VisitingHelpers.Remove(key);
         }
     }
 
@@ -534,9 +548,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         // modelBuilder.Ignore("...") is entity-level: an exact CLR-name match ignores
         // that entity; anything else names a shared-type entity we cannot see.
-        // EntityTypeBuilder.Ignore("Price") is property-level and falls through.
+        // EntityTypeBuilder.Ignore("Price") is property-level and falls through —
+        // check the immediate receiver's type, not just the chain's provenance.
         if (invocation.ArgumentList.Arguments.Count == 1 &&
             invocation.ArgumentList.Arguments[0].Expression is LiteralExpressionSyntax literal &&
+            invocation.Expression is MemberAccessExpressionSyntax ignoreAccess &&
+            BuilderLocals.IsModelBuilderType(
+                semanticModel.GetTypeInfo(ignoreAccess.Expression, cancellationToken).Type) &&
             locals.IsModelBuilderReceiver(invocation))
         {
             var ignored = compilationModel.FindTypeByNameExact(literal.Token.ValueText,
@@ -1281,6 +1299,18 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             switch (symbol)
             {
                 case IParameterSymbol parameter:
+                    // A lambda parameter is rooted only when the call that supplies
+                    // it is itself rooted — new ModelBuilder().Entity<Order>(b => ...)
+                    // gives b a builder of an unrelated model.
+                    if (parameter.DeclaringSyntaxReferences.Length > 0 &&
+                        parameter.DeclaringSyntaxReferences[0]
+                            .GetSyntax(CancellationToken) is ParameterSyntax parameterSyntax &&
+                        parameterSyntax.Parent is LambdaExpressionSyntax)
+                    {
+                        return visiting.Add(parameter) &&
+                               IsLambdaParameterRooted(parameterSyntax, modelBuilderOnly, visiting);
+                    }
+
                     return modelBuilderOnly
                         ? IsModelBuilderType(parameter.Type)
                         : IsEfBuilderType(parameter.Type);
@@ -1323,6 +1353,27 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             }
         }
 
+        private bool IsLambdaParameterRooted(
+            ParameterSyntax parameterSyntax,
+            bool modelBuilderOnly,
+            HashSet<ISymbol> visiting)
+        {
+            if (parameterSyntax.Parent is not LambdaExpressionSyntax lambda ||
+                lambda.Parent is not ArgumentSyntax argument ||
+                argument.Parent is not ArgumentListSyntax argumentList ||
+                argumentList.Parent is not InvocationExpressionSyntax call)
+            {
+                return false;
+            }
+
+            var root = ExtractRootIdentifier(call);
+            if (root == null)
+                return false;
+
+            var symbol = SemanticModel.GetSymbolInfo(root, CancellationToken).Symbol;
+            return IsRooted(symbol, call.SpanStart, modelBuilderOnly, visiting);
+        }
+
         private static bool IsEfCoreNamespace(INamespaceSymbol? ns)
         {
             var name = ns?.ToString();
@@ -1331,7 +1382,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                        System.StringComparison.Ordinal));
         }
 
-        private static bool IsModelBuilderType(ITypeSymbol? type)
+        internal static bool IsModelBuilderType(ITypeSymbol? type)
         {
             var current = type as INamedTypeSymbol;
             while (current != null)

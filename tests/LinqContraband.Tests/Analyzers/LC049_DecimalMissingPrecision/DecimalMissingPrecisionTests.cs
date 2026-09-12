@@ -43,6 +43,8 @@ namespace Microsoft.EntityFrameworkCore
     {
         public EntityTypeConfigurationAttribute(Type configurationType) {}
     }
+    [AttributeUsage(AttributeTargets.Class)]
+    public class EntityTypeConfigurationAttribute<TConfiguration, TEntity> : Attribute {}
     public class DbContext : IDisposable
     {
         public void Dispose() {}
@@ -2841,6 +2843,152 @@ namespace NsB
     }
 
 " + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ChainedIgnoreStringIsPropertyLevel_ShouldNotTrigger()
+    {
+        // Entity<Order>().Ignore(""Price"") ignores the property even though a CLR
+        // type named Price exists; Price.Amount is still unconfigured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Price> Prices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Ignore(""Price"");
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Price
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_SharedHelperPerEntity_ShouldNotTrigger()
+    {
+        // The same helper configures both entities; each call must be scanned with
+        // its own entity context.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            Configure(modelBuilder.Entity<Order>());
+            Configure(modelBuilder.Entity<Invoice>());
+        }
+
+        private void Configure(EntityTypeBuilder builder)
+        {
+            builder.Property(""Price"").HasPrecision(18, 4);
+        }
+    }
+
+" + OrderEntity + @"
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_CallbackOnDifferentModelBuilder_ShouldTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            new ModelBuilder().Entity<Order>(b => b.Property(o => o.Price).HasPrecision(18, 4));
+        }
+    }
+
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_GenericEntityTypeConfigurationAttribute_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    [EntityTypeConfiguration<OrderConfiguration, Order>]
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_OwnedTypeConfigurationAttribute_ShouldNotTrigger()
+    {
+        // The owned type's own [EntityTypeConfiguration] applies automatically.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    [Owned]
+    [EntityTypeConfiguration(typeof(MoneyConfiguration))]
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
+
+    public class MoneyConfiguration : IEntityTypeConfiguration<Money>
+    {
+        public void Configure(EntityTypeBuilder<Money> builder)
+        {
+            builder.Property(m => m.Amount).HasPrecision(18, 4);
+        }
+    }
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
