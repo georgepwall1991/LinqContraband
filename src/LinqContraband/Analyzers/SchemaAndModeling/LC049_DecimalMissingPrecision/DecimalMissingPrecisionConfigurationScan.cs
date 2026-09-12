@@ -242,6 +242,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         int enclosingCallSite = -1,
         IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? typeSubstitutions = null)
     {
+        // DeclaringSyntaxReferences can point into a referenced compilation
+        // (inherited hooks, configurations from another project); this
+        // compilation's semantic model cannot bind them.
+        if (!compilationModel.Compilation.SyntaxTrees.Contains(syntax.SyntaxTree))
+            return;
+
         var semanticModel = compilationModel.Compilation.GetSemanticModel(syntax.SyntaxTree);
         var locals = new BuilderLocals(syntax, compilationModel, defaultContext, scan,
             semanticModel, cancellationToken, parameterEntities, unrootedParameters,
@@ -408,36 +414,25 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     {
         var start = invocation.SpanStart;
         var length = invocation.Span.Length;
-        var eagerDepth = 0;
 
         for (var node = (SyntaxNode)invocation; node.Parent != null; node = node.Parent)
         {
-            // A lambda defers its body: invocations inside it are not eager
-            // arguments of the enclosing call.
-            if (node is LambdaExpressionSyntax or AnonymousMethodExpressionSyntax)
-                continue;
-
             if (node.Parent is not InvocationExpressionSyntax parent)
                 continue;
 
             if (parent.ArgumentList.Span.Contains(node.Span))
             {
                 // Eager arguments evaluate before the call; deferred callbacks
-                // (lambdas) run inside it. Eager calls shrink below the parent's
-                // span; callbacks inherit it with a bump.
+                // (lambdas) run inside it. Both inherit the parent's effective
+                // key — not its raw span — so ordering holds inside callbacks
+                // too: eager calls shrink below the parent's key, callbacks
+                // inherit it with a bump.
                 var deferred = invocation.Ancestors().TakeWhile(a => a != parent)
                     .Any(a => a is LambdaExpressionSyntax or AnonymousMethodExpressionSyntax);
-                if (deferred)
-                {
-                    start = parent.SpanStart;
-                    length = parent.Span.Length + 1;
-                }
-                else
-                {
-                    eagerDepth++;
-                    start = parent.SpanStart;
-                    length = parent.Span.Length - eagerDepth;
-                }
+                var parentKey = EvaluationOrderKey(parent);
+                start = parentKey.Start;
+                length = deferred ? parentKey.Length + 1 : parentKey.Length - 1;
+                break;
             }
         }
 
@@ -565,6 +560,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         _ => System.Array.Empty<ParameterSyntax>()
                     };
                     var arguments = invocation.ArgumentList.Arguments;
+                    HashSet<ISymbol>? delegateUnrooted = null;
                     for (var i = 0; i < ownParameters.Length && i < arguments.Count; i++)
                     {
                         if (semanticModel.GetDeclaredSymbol(ownParameters[i], cancellationToken)
@@ -573,12 +569,25 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
                         var argumentContext = ResolveArgumentBuilderContext(
                             arguments[i].Expression, locals, cancellationToken);
-                        if (argumentContext != null)
+                        if (argumentContext != null &&
+                            locals.IsBuilderRootedExpression(arguments[i].Expression))
+                        {
                             boundParameters[parameterSymbol] = argumentContext;
+                        }
+                        else
+                        {
+                            // configure(new ModelBuilder().Entity<Order>()) binds
+                            // the parameter to an unrelated model's builder.
+                            if (IsEfBuilderTypeExpression(arguments[i].Expression, locals,
+                                    cancellationToken))
+                                (delegateUnrooted ??= new HashSet<ISymbol>(
+                                    SymbolEqualityComparer.Default)).Add(parameterSymbol);
+                        }
                     }
 
                     ProcessConfigurationSyntax(invokedLambda, compilationModel, null, scan,
                         cancellationToken, parameterEntities: boundParameters,
+                        unrootedParameters: delegateUnrooted,
                         dispatchType: locals.DispatchType, enclosingLocals: locals,
                         enclosingCallSite: invocation.SpanStart);
                 }
@@ -2376,7 +2385,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 };
             }
 
-            if (initializer != null)
+            if (initializer != null &&
+                locals.CompilationModel.Compilation.SyntaxTrees.Contains(initializer.SyntaxTree))
             {
                 // The initializer may live in another partial-class file; its
                 // own tree's semantic model resolves it.

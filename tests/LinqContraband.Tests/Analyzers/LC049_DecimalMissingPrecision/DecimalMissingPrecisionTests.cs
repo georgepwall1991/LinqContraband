@@ -6776,4 +6776,106 @@ namespace TestNamespace
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestInnocent_EagerArgumentInsideCallback_ShouldNotTrigger()
+    {
+        // ResetFacets(e) evaluates before HasPrecision runs: the removal is
+        // overwritten by the new precision.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>(e =>
+                e.Property(o => o.Price).HasPrecision(18, ResetFacets(e)));
+        }
+
+        private static int ResetFacets(EntityTypeBuilder<Order> e)
+        {
+            var p = e.Property(o => o.Price);
+            p.Metadata.SetPrecision(null);
+            p.Metadata.SetScale(null);
+            return 4;
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_DerivedColumnAttribute_ShouldNotTrigger()
+    {
+        // MoneyColumnAttribute : ColumnAttribute carries the inherited TypeName.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class MoneyColumnAttribute : ColumnAttribute
+    {
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        [MoneyColumn(TypeName = ""decimal(18,4)"")]
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_DetachedCandidateDoesNotShareConfiguration_ShouldTrigger()
+    {
+        // Derived is detached from Base: configuring Derived.Price does not
+        // cover Base.Price's column.
+        var test = Usings + Mocks + @"
+        public DbSet<Base> Bases { get; set; }
+        public DbSet<Derived> Deriveds { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Derived>().HasBaseType(null);
+            modelBuilder.Entity<Derived>().Property(d => d.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Derived : Base
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_UnrootedDelegateArgument_ShouldTrigger()
+    {
+        // configure(new ModelBuilder()) binds the lambda's parameter to an
+        // unrelated model; the configuration does not apply.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            System.Action<EntityTypeBuilder<Order>> configure =
+                e => e.Property(o => o.Price).HasPrecision(18, 4);
+            configure(new ModelBuilder().Entity<Order>());
+        }
+    }
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }

@@ -537,6 +537,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         {
             if (SymbolEqualityComparer.Default.Equals(entity, declaringType))
                 continue;
+            // A detached entity (HasBaseType(null)) is not part of the EF
+            // hierarchy: its configuration does not share the base column.
+            if (scan.DetachedEntities.Contains(entity))
+                continue;
+
 
             var current = entity.BaseType;
             while (current != null && current.SpecialType != SpecialType.System_Object)
@@ -547,6 +552,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                         return true;
                     break;
                 }
+
+                // A detached intermediate base (HasBaseType(null)) ends the EF
+                // hierarchy: types above it are not shared with this entity.
+                if (scan.DetachedEntities.Contains(current))
+                    break;
 
                 current = current.BaseType;
             }
@@ -673,7 +683,23 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     facets.Add("scale");
             }
 
-            if (name == "ColumnAttribute" && ns == "System.ComponentModel.DataAnnotations.Schema")
+            // Derived column attributes (MoneyColumnAttribute : ColumnAttribute)
+            // carry the inherited TypeName too.
+            var isColumn = false;
+            for (var attributeBase = attributeClass;
+                 attributeBase != null;
+                 attributeBase = attributeBase.BaseType)
+            {
+                if (attributeBase.Name == "ColumnAttribute" &&
+                    attributeBase.ContainingNamespace?.ToString() ==
+                    "System.ComponentModel.DataAnnotations.Schema")
+                {
+                    isColumn = true;
+                    break;
+                }
+            }
+
+            if (isColumn)
             {
                 foreach (var named in attribute.NamedArguments)
                 {
