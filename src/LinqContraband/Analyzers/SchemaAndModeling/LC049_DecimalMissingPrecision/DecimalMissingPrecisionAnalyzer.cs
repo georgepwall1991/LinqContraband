@@ -291,18 +291,18 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         // OwnsMany navigations are collections; the owned type is the element type.
         // Check the type itself first: IEnumerable<Money> does not appear in its own
         // AllInterfaces.
-        if (propertyType.IsGenericType)
-        {
-            if (propertyType.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T &&
-                propertyType.TypeArguments[0] is INamedTypeSymbol directElement)
-                return directElement;
+        if (propertyType.IsGenericType &&
+            propertyType.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T &&
+            propertyType.TypeArguments[0] is INamedTypeSymbol directElement)
+            return directElement;
 
-            var enumerable = propertyType.AllInterfaces.FirstOrDefault(
-                i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T);
-            if (enumerable?.TypeArguments.Length == 1 &&
-                enumerable.TypeArguments[0] is INamedTypeSymbol elementType)
-                return elementType;
-        }
+        // A non-generic collection subclass (MoneyCollection : List<Money>)
+        // still implements IEnumerable<Money>.
+        var enumerable = propertyType.AllInterfaces.FirstOrDefault(
+            i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T);
+        if (enumerable?.TypeArguments.Length == 1 &&
+            enumerable.TypeArguments[0] is INamedTypeSymbol elementType)
+            return elementType;
 
         return propertyType;
     }

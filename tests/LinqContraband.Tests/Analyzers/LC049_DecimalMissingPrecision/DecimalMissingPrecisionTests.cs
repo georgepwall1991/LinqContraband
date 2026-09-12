@@ -6313,4 +6313,132 @@ namespace NsB
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestCrime_ModelWideFilteredIterationScopesToName_ShouldTrigger()
+    {
+        // The Where filter scopes the model-wide iteration to "Tax"; Price is
+        // untouched.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var e in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in e.GetProperties().Where(p => p.Name == ""Tax""))
+                {
+                    p.SetPrecision(18);
+                    p.SetScale(4);
+                }
+            }
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+        public decimal Tax { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_StoredCallbackNestedOwnsOneParameter_ShouldNotTrigger()
+    {
+        // The stored lambda's parameter binds to Order; the nested OwnsOne
+        // callback parameter resolves to the owned navigation, not Order.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            System.Action<EntityTypeBuilder<Order>> configure = e =>
+                e.OwnsOne(o => o.Total, b => b.Property(m => m.Amount).HasPrecision(18, 4));
+            modelBuilder.Entity<Order>(configure);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_BulkRemovalDefeatsInheritedAttribute_ShouldTrigger()
+    {
+        // The entity-wide removal loop covers inherited properties too.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var p in modelBuilder.Entity<Order>().Metadata.GetProperties())
+            {
+                p.SetPrecision(null);
+                p.SetScale(null);
+            }
+        }
+    }
+
+    public class Base
+    {
+        [Precision(18, 4)]
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Order : Base
+    {
+        public int Id { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_NonGenericCollectionOwnsMany_ShouldTrigger()
+    {
+        // MoneyCollection : List<Money> implements IEnumerable<Money>; the
+        // owned element type resolves through the interface.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsMany<Money>(o => o.Lines);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public MoneyCollection Lines { get; set; }
+    }
+
+    public class MoneyCollection : System.Collections.Generic.List<Money>
+    {
+    }
+
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }

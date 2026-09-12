@@ -793,8 +793,18 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 {
                     var parameterEntities = new Dictionary<ISymbol, PropertyContext>(
                         SymbolEqualityComparer.Default);
-                    foreach (var parameter in storedLambda.DescendantNodesAndSelf()
-                                 .OfType<ParameterSyntax>())
+                    // Only the stored lambda's own parameters bind to this call's
+                    // context; nested callback parameters (OwnsOne(b => ...))
+                    // resolve their own targets.
+                    var ownParameters = storedLambda switch
+                    {
+                        SimpleLambdaExpressionSyntax simple =>
+                            new[] { simple.Parameter },
+                        ParenthesizedLambdaExpressionSyntax parenthesized =>
+                            parenthesized.ParameterList.Parameters.ToArray(),
+                        _ => System.Array.Empty<ParameterSyntax>()
+                    };
+                    foreach (var parameter in ownParameters)
                     {
                         if (semanticModel.GetDeclaredSymbol(parameter, cancellationToken)
                                 is { } parameterSymbol)
@@ -1459,16 +1469,23 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         scan.ConfiguredProperties
                             .Where(k => k.StartsWith(entityPrefix, StringComparison.Ordinal)),
                         StringComparer.Ordinal);
-                    foreach (var member in target.Type.GetMembers().OfType<IPropertySymbol>())
+                    // GetMembers() excludes inherited members; the iteration
+                    // covers every mapped property, including inherited ones.
+                    var currentType = target.Type;
+                    while (currentType != null &&
+                           currentType.SpecialType != SpecialType.System_Object)
                     {
-                        if (member.IsStatic || !IsDecimal(member.Type))
-                            continue;
+                        foreach (var member in currentType.GetMembers().OfType<IPropertySymbol>())
+                        {
+                            if (member.IsStatic || !IsDecimal(member.Type))
+                                continue;
 
-                        affected.Add(GetPropertyKey(target.Type, member.Name));
-                        var declaring = FindPropertyDeclaringType(target.Type, member.Name);
-                        if (declaring != null &&
-                            !SymbolEqualityComparer.Default.Equals(declaring, target.Type))
-                            affected.Add(GetPropertyKey(declaring, member.Name));
+                            affected.Add(GetPropertyKey(target.Type, member.Name));
+                            if (!SymbolEqualityComparer.Default.Equals(currentType, target.Type))
+                                affected.Add(GetPropertyKey(currentType, member.Name));
+                        }
+
+                        currentType = currentType.BaseType;
                     }
 
                     foreach (var key in affected)
@@ -1490,6 +1507,30 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     scan.ConfiguredEntityDecimals.Add(target.Type);
                 }
             }
+            return;
+        }
+
+        // A model-wide iteration with a name filter (GetEntityTypes() →
+        // GetProperties().Where(p => p.Name == "Tax")) scopes to that name on
+        // every entity — ambiguous across entities, but not global.
+        var modelWideFilter = FindCallInReceiverChain(write, "Where") is { } modelWhere
+            ? ExtractNameFilter(modelWhere, locals.SemanticModel, cancellationToken)
+            : null;
+        if (modelWideFilter != null)
+        {
+            if (removesConfiguration)
+            {
+                foreach (var entity in scan.ModelEntities)
+                {
+                    var removalContext = new PropertyContext { EntityType = entity };
+                    RecordConfigurationRemoval(scan, removalContext, modelWideFilter, facets);
+                }
+            }
+            else
+            {
+                scan.AmbiguousConfiguredNames.Add(modelWideFilter);
+            }
+
             return;
         }
 
