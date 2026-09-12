@@ -43,13 +43,19 @@ public sealed class DecimalMissingPrecisionFixer : CodeFixProvider
 
         // LC049 can fire on a property that already carries [Precision] when
         // fluent configuration removed its facets; adding a second attribute
-        // produces CS0579 (the attribute disallows duplicates).
-        foreach (var attribute in propertyDecl.AttributeLists.SelectMany(l => l.Attributes))
+        // produces CS0579 (the attribute disallows duplicates). Resolve
+        // semantically so aliases like [P(18, 4)] are caught too.
+        var semanticModel = await context.Document.GetSemanticModelAsync(context.CancellationToken)
+            .ConfigureAwait(false);
+        if (semanticModel != null)
         {
-            var name = attribute.Name.ToString();
-            if (name.EndsWith("Precision", StringComparison.Ordinal) ||
-                name.EndsWith("PrecisionAttribute", StringComparison.Ordinal))
-                return;
+            foreach (var attribute in propertyDecl.AttributeLists.SelectMany(l => l.Attributes))
+            {
+                if (semanticModel.GetTypeInfo(attribute, context.CancellationToken).Type is
+                    { Name: "PrecisionAttribute" } attributeType &&
+                    attributeType.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+                    return;
+            }
         }
 
         context.RegisterCodeFix(

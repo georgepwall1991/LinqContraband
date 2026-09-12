@@ -66,7 +66,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             namedType.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
             return;
 
-        var entityTypes = CollectDbSetEntityTypes(namedType);
+        var dbSetEntities = CollectDbSetEntityTypes(namedType);
+        // Owned types join the model set during expansion but are not DbSet
+        // entities; keep the real DbSet membership for per-entity checks.
+        var entityTypes = new HashSet<INamedTypeSymbol>(dbSetEntities, SymbolEqualityComparer.Default);
 
         var scan = new ConfigurationScan();
 
@@ -90,12 +93,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             if (entityTypes.Count == before)
                 break;
         }
-
         foreach (var entityType in entityTypes)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
             if (scan.IgnoredEntities.Contains(entityType)) continue;
-            CheckEntityForMissingPrecision(entityType, entityTypes, scan, context);
+            CheckEntityForMissingPrecision(entityType, dbSetEntities, entityTypes, scan, context);
         }
     }
 
@@ -321,6 +323,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
     private static void CheckEntityForMissingPrecision(
         INamedTypeSymbol entityType,
         HashSet<INamedTypeSymbol> dbSetEntities,
+        HashSet<INamedTypeSymbol> modelEntities,
         ConfigurationScan scan,
         SymbolAnalysisContext context)
     {
@@ -350,12 +353,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 // [NotMapped] suppresses convention mapping, but an explicit
                 // Property() call maps the property anyway — fluent wins.
                 if (HasNotMappedAttributeInChain(property) &&
-                    !IsExplicitlyIncluded(scan, entityType, current, property, isDbSetEntity, isOwned, dbSetEntities))
+                    !IsExplicitlyIncluded(scan, entityType, current, property, isDbSetEntity, isOwned, modelEntities))
                     continue;
                 // IgnoreAny<decimal>() removes the type from convention mapping —
                 // unless an explicit Property() call maps it anyway.
                 if (IsConventionIgnored(property.Type, scan) &&
-                    !IsExplicitlyIncluded(scan, entityType, current, property, isDbSetEntity, isOwned, dbSetEntities))
+                    !IsExplicitlyIncluded(scan, entityType, current, property, isDbSetEntity, isOwned, modelEntities))
                     continue;
                 if (scan.AmbiguousConfiguredNames.Contains(property.Name)) continue;
 
@@ -381,7 +384,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     var overridden = property.OverriddenProperty;
                     while (!configured && overridden != null)
                     {
-                        if (IsTypeInModel(scan, overridden.ContainingType, dbSetEntities) &&
+                        if (IsTypeInModel(scan, overridden.ContainingType, modelEntities) &&
                             IsConfiguredOrIgnored(scan, overridden.ContainingType, overridden.Name))
                             configured = true;
 
@@ -392,7 +395,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     // Entity<Derived>().Property(p => p.Price) also configures the
                     // property BaseOrder.Price maps to.
                     if (!configured)
-                        configured = IsConfiguredOnHierarchy(scan, current, property.Name, dbSetEntities);
+                        configured = IsConfiguredOnHierarchy(scan, current, property.Name, modelEntities);
                 }
 
                 if (!configured && isOwned)
@@ -419,6 +422,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         // fully configured when every usage configures it.
         if (!scan.OwnedUsages.TryGetValue(ownedType, out var usages) || usages.Count == 0)
             return false;
+
+        // An IEntityTypeConfiguration<Money> configures the owned type directly;
+        // its key carries no owner or navigation.
+        if (IsConfiguredOrIgnored(scan, ownedType, propertyName))
+            return true;
 
         foreach (var (owner, navigation) in usages)
         {
@@ -469,16 +477,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         ConfigurationScan scan,
         INamedTypeSymbol declaringType,
         string propertyName,
-        HashSet<INamedTypeSymbol> dbSetEntities)
+        HashSet<INamedTypeSymbol> modelEntities)
     {
         // Sharing applies only when the declaring base is itself part of the EF model;
         // an unmapped CLR base maps each derived property independently.
-        if (!IsTypeInModel(scan, declaringType, dbSetEntities))
+        if (!IsTypeInModel(scan, declaringType, modelEntities))
             return false;
 
         // Any mapped entity deriving from the declaring type shares the mapped
         // property — DbSet members and types mapped via Entity<T>() alike.
-        foreach (var entity in dbSetEntities.Concat(scan.ExplicitEntities))
+        foreach (var entity in modelEntities.Concat(scan.ExplicitEntities))
         {
             if (SymbolEqualityComparer.Default.Equals(entity, declaringType))
                 continue;
@@ -503,9 +511,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
     private static bool IsTypeInModel(
         ConfigurationScan scan,
         INamedTypeSymbol type,
-        HashSet<INamedTypeSymbol> dbSetEntities)
+        HashSet<INamedTypeSymbol> modelEntities)
     {
-        if (dbSetEntities.Contains(type) || scan.OwnedEntities.Contains(type) ||
+        if (modelEntities.Contains(type) || scan.OwnedEntities.Contains(type) ||
             scan.ExplicitEntities.Contains(type))
             return true;
 
@@ -561,7 +569,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     scan.RemovedFacets.Contains(
                         GetPropertyKey(entityType, property.Name) + "|" + facet) ||
                     scan.RemovedFacets.Contains(
-                        GetPropertyKey(declaringType, property.Name) + "|" + facet));
+                        GetPropertyKey(declaringType, property.Name) + "|" + facet) ||
+                    // Owned usages record removals under owner|navigation|property.
+                    (scan.OwnedUsages.TryGetValue(entityType, out var usages) &&
+                     usages.Any(usage => scan.RemovedFacets.Contains(
+                         GetOwnedPropertyKey(usage.Owner, usage.Navigation, property.Name) +
+                         "|" + facet))));
                 if (!defeated)
                     return true;
             }
@@ -646,7 +659,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         IPropertySymbol property,
         bool isDbSetEntity,
         bool isOwned,
-        HashSet<INamedTypeSymbol> dbSetEntities)
+        HashSet<INamedTypeSymbol> modelEntities)
     {
         if (scan.AmbiguousIncludedNames.Contains(property.Name))
             return true;
@@ -660,17 +673,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             var overridden = property.OverriddenProperty;
             while (overridden != null)
             {
-                if (IsTypeInModel(scan, overridden.ContainingType, dbSetEntities) &&
+                if (IsTypeInModel(scan, overridden.ContainingType, modelEntities) &&
                     scan.IncludedProperties.Contains(GetPropertyKey(overridden.ContainingType, overridden.Name)))
                     return true;
 
                 overridden = overridden.OverriddenProperty;
             }
 
-            if (IsTypeInModel(scan, declaringType, dbSetEntities))
+            if (IsTypeInModel(scan, declaringType, modelEntities))
             {
-                foreach (var entity in dbSetEntities)
-
+                foreach (var entity in modelEntities)
                 {
                     if (SymbolEqualityComparer.Default.Equals(entity, declaringType))
                         continue;

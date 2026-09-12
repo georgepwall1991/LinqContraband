@@ -5497,4 +5497,128 @@ namespace NsB
     }
 
 
+    [Fact]
+    public async Task TestCrime_MetadataIterationThroughEntityLocal_ShouldTrigger()
+    {
+        // order.Metadata.GetProperties() scopes to Order; Invoice.Total still warns.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var order = modelBuilder.Entity<Order>();
+            foreach (var p in order.Metadata.GetProperties())
+                p.SetPrecision(18);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Total|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_ReassignedCallbackDoesNotConfigure_ShouldTrigger()
+    {
+        // The lambda reaching Entity<Order>(cb) is the empty reassignment, not
+        // the declaration initializer.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            Action<EntityTypeBuilder<Order>> cb =
+                e => e.Property(o => o.Price).HasPrecision(18, 4);
+            cb = e => { };
+            modelBuilder.Entity<Order>(cb);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_OwnedMetadataRemovalDefeatsAttribute_ShouldTrigger()
+    {
+        // Removals recorded under the owned usage (Order|Total|Amount) defeat
+        // the [Precision] on Money.Amount.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total, b =>
+            {
+                var p = b.Property(m => m.Amount);
+                p.Metadata.SetPrecision(null);
+                p.Metadata.SetScale(null);
+            });
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        [Precision(18, 4)]
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_NotMappedOwnedTypeMappedByOwnsOne_ShouldTrigger()
+    {
+        // OwnsOne maps the [NotMapped] owned class explicitly; its unconfigured
+        // decimal warns.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    [NotMapped]
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }

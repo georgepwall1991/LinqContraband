@@ -807,17 +807,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         int position,
         CancellationToken cancellationToken)
     {
-        foreach (var syntaxRef in local.DeclaringSyntaxReferences)
-        {
-            if (syntaxRef.GetSyntax(cancellationToken) is VariableDeclaratorSyntax declarator &&
-                declarator.Initializer?.Value is LambdaExpressionSyntax lambda &&
-                declarator.SpanStart < position)
-            {
-                return lambda;
-            }
-        }
-
-        return null;
+        // The lambda that runs is the one reaching the call site — a reassigned
+        // local (cb = b => {}) replaces the declaration initializer.
+        return locals.FindReachingWrite(local, position) as LambdaExpressionSyntax;
     }
 
     private static PropertyContext ResolveCallbackContext(
@@ -1294,6 +1286,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             if (reaching is IdentifierNameSyntax identifier)
             {
                 symbol = locals.SemanticModel.GetSymbolInfo(identifier, cancellationToken).Symbol;
+                continue;
+            }
+
+            // var order = modelBuilder.Entity<Order>(); order.Metadata.GetProperties()
+            // — the invocation's root is another local; keep resolving.
+            if (ExtractRootIdentifier(reaching) is { } rootedIdentifier &&
+                locals.SemanticModel.GetSymbolInfo(rootedIdentifier, cancellationToken).Symbol
+                    is ILocalSymbol rootedLocal)
+            {
+                symbol = rootedLocal;
                 continue;
             }
 
