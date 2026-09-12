@@ -1707,4 +1707,225 @@ namespace NsB
 
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
+    [Fact]
+    public async Task TestInnocent_OverrideInheritsPrecisionAttribute()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class BaseEntity
+    {
+        [Precision(18, 4)]
+        public virtual decimal Price { get; set; }
+    }
+
+    public class Order : BaseEntity
+    {
+        public int Id { get; set; }
+        public override decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_AssemblyPredicateExclusion_StillTriggers()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfigurationsFromAssembly(typeof(MyDbContext).Assembly,
+                t => t != typeof(OrderConfiguration));
+        }
+    }
+
+" + OrderEntityMarked + @"
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_AssemblyScanSkipsNonInstantiableConfig()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfigurationsFromAssembly(typeof(MyDbContext).Assembly);
+        }
+    }
+
+" + OrderEntityMarked + @"
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public OrderConfiguration(int value) {}
+
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_InterfaceTypedConfigLocal_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            IEntityTypeConfiguration<Order> config = new OrderConfiguration();
+            modelBuilder.ApplyConfiguration(config);
+        }
+    }
+
+" + OrderEntity + @"
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ConstructedGenericConfig_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfiguration(new PriceConfiguration<Order>());
+        }
+    }
+
+" + OrderEntity + @"
+
+    public class PriceConfiguration<T> : IEntityTypeConfiguration<T> where T : class
+    {
+        public void Configure(EntityTypeBuilder<T> builder)
+        {
+            builder.Property(""Price"").HasPrecision(18, 4);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_DerivedConfigCoversBaseProperty()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<BaseOrder> BaseOrders { get; set; }
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class BaseOrder
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Order : BaseOrder
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_BaseOwnsOneCoversDerivedNavigation()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<BaseOrder>().OwnsOne(o => o.Total,
+                b => b.Property(m => m.Amount).HasPrecision(18, 4));
+        }
+    }
+
+    public class BaseOrder
+    {
+        public Money Total { get; set; }
+    }
+
+    public class Order : BaseOrder
+    {
+        public int Id { get; set; }
+    }
+
+" + MoneyEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_NestedOwnsOneStaysAmbiguous()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.A,
+                a => a.OwnsOne(x => x.B, b => b.Property(p => p.Price).HasPrecision(18, 4)));
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public A A { get; set; }
+    }
+
+    [Owned]
+    public class A
+    {
+        public B B { get; set; }
+    }
+
+    [Owned]
+    public class B
+    {
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
 }

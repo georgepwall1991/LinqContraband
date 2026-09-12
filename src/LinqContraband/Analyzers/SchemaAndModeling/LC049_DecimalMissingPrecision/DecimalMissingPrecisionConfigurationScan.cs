@@ -65,47 +65,87 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (configInterface == null)
             return;
 
+        // Directly applied configurations are scanned as their constructed symbols so
+        // generic definitions like PriceConfig<Order> bind T to the real entity.
+        var scanned = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (var applied in scan.AppliedConfigTypes)
+        {
+            ScanConfigurationType(applied, configInterface, compilationModel, scan, cancellationToken);
+            scanned.Add(applied.OriginalDefinition);
+        }
+
         foreach (var type in compilationModel.GetAllTypes(cancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            if (scanned.Contains(type))
+                continue;
+
             // EF only applies a configuration class when the context asks for it:
             // ApplyConfiguration(new X()) / ApplyConfiguration<T>() or
             // ApplyConfigurationsFromAssembly(...). An unused declaration configures nothing.
-            if (!scan.AppliesAllConfigurations &&
-                !scan.AppliedConfigTypes.Contains(type) &&
-                (type.ContainingAssembly == null ||
-                 !scan.AppliedAssemblies.Contains(type.ContainingAssembly)))
+            var appliedViaAssembly = scan.AppliesAllConfigurations ||
+                                     (type.ContainingAssembly != null &&
+                                      scan.AppliedAssemblies.Contains(type.ContainingAssembly) &&
+                                      !scan.ExcludedConfigTypes.Contains(type));
+            if (!appliedViaAssembly)
                 continue;
 
-            foreach (var iface in type.AllInterfaces)
+            // Assembly discovery requires a parameterless constructor on a concrete
+            // class; EF skips abstract types and ctor-gated configurations.
+            if (!scan.AppliesAllConfigurations && !IsInstantiableConfiguration(type))
+                continue;
+
+            ScanConfigurationType(type, configInterface, compilationModel, scan, cancellationToken);
+        }
+    }
+
+    private static void ScanConfigurationType(
+        INamedTypeSymbol type,
+        INamedTypeSymbol configInterface,
+        CompilationModel compilationModel,
+        ConfigurationScan scan,
+        CancellationToken cancellationToken)
+    {
+        foreach (var iface in type.AllInterfaces)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (!SymbolEqualityComparer.Default.Equals(iface.OriginalDefinition, configInterface) ||
+                iface.TypeArguments.Length == 0 ||
+                iface.TypeArguments[0] is not INamedTypeSymbol entityType)
+            {
+                continue;
+            }
+
+            // Resolve the interface member implementation so explicit implementations
+            // (void IEntityTypeConfiguration<T>.Configure(...)) are found too.
+            var interfaceConfigure = iface.GetMembers("Configure").OfType<IMethodSymbol>().FirstOrDefault();
+            var configureMethod = interfaceConfigure != null
+                ? type.FindImplementationForInterfaceMember(interfaceConfigure) as IMethodSymbol
+                : type.GetMembers("Configure").OfType<IMethodSymbol>().FirstOrDefault();
+            if (configureMethod == null)
+                continue;
+
+            foreach (var syntaxRef in configureMethod.DeclaringSyntaxReferences)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-
-                if (!SymbolEqualityComparer.Default.Equals(iface.OriginalDefinition, configInterface) ||
-                    iface.TypeArguments.Length == 0 ||
-                    iface.TypeArguments[0] is not INamedTypeSymbol entityType)
-                {
-                    continue;
-                }
-
-                // Resolve the interface member implementation so explicit implementations
-                // (void IEntityTypeConfiguration<T>.Configure(...)) are found too.
-                var interfaceConfigure = iface.GetMembers("Configure").OfType<IMethodSymbol>().FirstOrDefault();
-                var configureMethod = interfaceConfigure != null
-                    ? type.FindImplementationForInterfaceMember(interfaceConfigure) as IMethodSymbol
-                    : type.GetMembers("Configure").OfType<IMethodSymbol>().FirstOrDefault();
-                if (configureMethod == null)
-                    continue;
-
-                foreach (var syntaxRef in configureMethod.DeclaringSyntaxReferences)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var syntax = syntaxRef.GetSyntax(cancellationToken);
-                    ProcessConfigurationSyntax(syntax, compilationModel, entityType, scan, cancellationToken);
-                }
+                var syntax = syntaxRef.GetSyntax(cancellationToken);
+                ProcessConfigurationSyntax(syntax, compilationModel, entityType, scan, cancellationToken);
             }
         }
+    }
+
+    private static bool IsInstantiableConfiguration(INamedTypeSymbol type)
+    {
+        if (type.IsAbstract || type.TypeKind != TypeKind.Class)
+            return false;
+
+        // Implicit parameterless ctor exists only when no ctors are declared.
+        return type.InstanceConstructors.Length == 0 ||
+               type.InstanceConstructors.Any(c =>
+                   !c.IsStatic && c.Parameters.Length == 0 &&
+                   c.DeclaredAccessibility == Accessibility.Public);
     }
 
     private static void ProcessConfigurationSyntax(
@@ -351,10 +391,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         //   ApplyConfiguration<OrderConfiguration>()             // no argument
         if (invocation.ArgumentList.Arguments.Count >= 1)
         {
-            var argumentType = semanticModel
-                .GetTypeInfo(invocation.ArgumentList.Arguments[0].Expression, cancellationToken)
-                .Type as INamedTypeSymbol;
-            if (argumentType != null && argumentType.TypeKind != TypeKind.Error)
+            var argument = invocation.ArgumentList.Arguments[0].Expression;
+            var argumentType = ResolveConfigurationArgumentType(argument, semanticModel, cancellationToken);
+            if (argumentType != null)
                 scan.AppliedConfigTypes.Add(argumentType);
             else
                 scan.AppliesAllConfigurations = true;
@@ -391,26 +430,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return;
         }
 
-        // A predicate filters which configurations apply; extract the types it names.
+        // A predicate filters which configurations apply.
         //   ApplyConfigurationsFromAssembly(asm, t => t == typeof(OtherConfig))
         if (invocation.ArgumentList.Arguments.Count >= 2)
         {
             var predicate = invocation.ArgumentList.Arguments[1].Expression;
-            var named = predicate.DescendantNodesAndSelf().OfType<TypeOfExpressionSyntax>().ToList();
-            if (named.Count == 0)
+            if (!TryEvaluatePredicate(predicate, invocation.ArgumentList.Arguments[0].Expression,
+                compilationModel, scan, semanticModel, cancellationToken))
             {
                 // Unanalyzable predicate: assume everything in the assembly applies.
                 AddAssemblyArgument(invocation.ArgumentList.Arguments[0].Expression,
                     compilationModel, scan, semanticModel, cancellationToken);
-                return;
-            }
-
-            foreach (var typeOf in named)
-            {
-                var configType = ResolveTypeSyntax(typeOf.Type, compilationModel,
-                    semanticModel, cancellationToken);
-                if (configType != null)
-                    scan.AppliedConfigTypes.Add(configType);
             }
 
             return;
@@ -419,6 +449,192 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         AddAssemblyArgument(invocation.ArgumentList.Arguments[0].Expression,
             compilationModel, scan, semanticModel, cancellationToken);
     }
+
+    private static bool TryEvaluatePredicate(
+        ExpressionSyntax predicate,
+        ExpressionSyntax assemblyArgument,
+        CompilationModel compilationModel,
+        ConfigurationScan scan,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        // Understood shapes:
+        //   t => t == typeof(A) [|| t == typeof(B)]   — include only the named types
+        //   t => t != typeof(A) [&& t != typeof(B)]   — apply the assembly minus exclusions
+        // Anything else (IsAssignableFrom, method calls, mixed operators) is unanalyzable.
+        var lambda = predicate as LambdaExpressionSyntax;
+        var body = lambda?.Body as ExpressionSyntax;
+        if (body == null)
+            return false;
+
+        var included = new List<INamedTypeSymbol>();
+        var excluded = new List<INamedTypeSymbol>();
+        var mode = ClassifyPredicate(body);
+        if (mode == PredicateMode.Include)
+        {
+            if (!TryCollectEqualityTypes(body, included, compilationModel, semanticModel, cancellationToken))
+                return false;
+
+            foreach (var type in included)
+                scan.AppliedConfigTypes.Add(type);
+
+            return true;
+        }
+
+        if (mode == PredicateMode.Exclude)
+        {
+            if (!TryCollectInequalityTypes(body, excluded, compilationModel, semanticModel, cancellationToken))
+                return false;
+
+            foreach (var type in excluded)
+                scan.ExcludedConfigTypes.Add(type);
+
+            AddAssemblyArgument(assemblyArgument, compilationModel, scan, semanticModel, cancellationToken);
+            return true;
+        }
+
+        return false;
+    }
+
+    private enum PredicateMode
+    {
+        Unknown,
+        Include,
+        Exclude
+    }
+
+    private static PredicateMode ClassifyPredicate(ExpressionSyntax expression)
+    {
+        switch (expression)
+        {
+            case BinaryExpressionSyntax binary when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.EqualsExpression):
+                return PredicateMode.Include;
+            case BinaryExpressionSyntax binary when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.NotEqualsExpression):
+                return PredicateMode.Exclude;
+            case BinaryExpressionSyntax binary when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.LogicalOrExpression):
+                var left = ClassifyPredicate(binary.Left);
+                var right = ClassifyPredicate(binary.Right);
+                return left == PredicateMode.Include && right == PredicateMode.Include
+                    ? PredicateMode.Include
+                    : PredicateMode.Unknown;
+            case BinaryExpressionSyntax binary when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.LogicalAndExpression):
+                var leftAnd = ClassifyPredicate(binary.Left);
+                var rightAnd = ClassifyPredicate(binary.Right);
+                return leftAnd == PredicateMode.Exclude && rightAnd == PredicateMode.Exclude
+                    ? PredicateMode.Exclude
+                    : PredicateMode.Unknown;
+            case ParenthesizedExpressionSyntax parenthesized:
+                return ClassifyPredicate(parenthesized.Expression);
+            default:
+                return PredicateMode.Unknown;
+        }
+    }
+
+    private static bool TryCollectInequalityTypes(
+        ExpressionSyntax expression,
+        List<INamedTypeSymbol> excluded,
+        CompilationModel compilationModel,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        switch (expression)
+        {
+            // t != typeof(X) or typeof(X) != t
+            case BinaryExpressionSyntax binary when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.NotEqualsExpression):
+                var operand = binary.Left is TypeOfExpressionSyntax leftTypeOf ? leftTypeOf
+                    : binary.Right as TypeOfExpressionSyntax;
+                if (operand == null)
+                    return false;
+
+                var type = ResolveTypeSyntax(operand.Type, compilationModel, semanticModel, cancellationToken);
+                if (type == null)
+                    return false;
+
+                excluded.Add(type);
+                return true;
+
+            // a && b
+            case BinaryExpressionSyntax binary when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.LogicalAndExpression):
+                return TryCollectInequalityTypes(binary.Left, excluded, compilationModel, semanticModel, cancellationToken) &&
+                       TryCollectInequalityTypes(binary.Right, excluded, compilationModel, semanticModel, cancellationToken);
+
+            case ParenthesizedExpressionSyntax parenthesized:
+                return TryCollectInequalityTypes(parenthesized.Expression, excluded, compilationModel,
+                    semanticModel, cancellationToken);
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryCollectEqualityTypes(
+        ExpressionSyntax expression,
+        List<INamedTypeSymbol> included,
+        CompilationModel compilationModel,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        switch (expression)
+        {
+            // t == typeof(X) or typeof(X) == t
+            case BinaryExpressionSyntax binary when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.EqualsExpression):
+                var operand = binary.Left is TypeOfExpressionSyntax leftTypeOf ? leftTypeOf
+                    : binary.Right as TypeOfExpressionSyntax;
+                if (operand == null)
+                    return false;
+
+                var type = ResolveTypeSyntax(operand.Type, compilationModel, semanticModel, cancellationToken);
+                if (type == null)
+                    return false;
+
+                included.Add(type);
+                return true;
+
+            // a || b
+            case BinaryExpressionSyntax binary when binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.LogicalOrExpression):
+                return TryCollectEqualityTypes(binary.Left, included, compilationModel, semanticModel, cancellationToken) &&
+                       TryCollectEqualityTypes(binary.Right, included, compilationModel, semanticModel, cancellationToken);
+
+            case ParenthesizedExpressionSyntax parenthesized:
+                return TryCollectEqualityTypes(parenthesized.Expression, included, compilationModel,
+                    semanticModel, cancellationToken);
+
+            default:
+                return false;
+        }
+    }
+
+    private static INamedTypeSymbol? ResolveConfigurationArgumentType(
+        ExpressionSyntax argument,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        var type = semanticModel.GetTypeInfo(argument, cancellationToken).Type as INamedTypeSymbol;
+
+        // An interface-typed local (IEntityTypeConfiguration<Order> config = new OrderConfig())
+        // hides the concrete implementation; resolve the declarator initializer.
+        if (type is { TypeKind: TypeKind.Interface } &&
+            argument is IdentifierNameSyntax identifier &&
+            semanticModel.GetSymbolInfo(identifier, cancellationToken).Symbol is ILocalSymbol local)
+        {
+            foreach (var syntaxRef in local.DeclaringSyntaxReferences)
+            {
+                if (syntaxRef.GetSyntax(cancellationToken) is VariableDeclaratorSyntax declarator &&
+                    declarator.Initializer?.Value is { } initializer)
+                {
+                    var concrete = semanticModel.GetTypeInfo(initializer, cancellationToken).Type
+                        as INamedTypeSymbol;
+                    if (concrete != null && concrete.TypeKind == TypeKind.Class)
+                        return concrete;
+                }
+            }
+        }
+
+        return type is { TypeKind: TypeKind.Class or TypeKind.Interface } && type.TypeKind != TypeKind.Error
+            ? type
+            : null;
+    }
+
 
     private static void AddAssemblyArgument(
         ExpressionSyntax expression,
@@ -550,6 +766,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (ownsCall != null)
         {
             var navigation = ExtractPropertyName(ownsCall);
+
+            // A nested OwnsOne inside another OwnsOne lambda targets the intermediate
+            // owned type, which we cannot resolve syntactically. Recording the root
+            // owner would mis-key the configuration; stay ambiguous instead.
+            var enclosingOwns = FindEnclosingOwnsCall(ownsCall);
+            if (enclosingOwns != null)
+                return new PropertyContext();
+
             var owner = ResolveOwnerEntity(ownsCall, compilationModel, configuredEntityType,
                 builderLocals, semanticModel, cancellationToken);
             if (navigation != null && owner != null)

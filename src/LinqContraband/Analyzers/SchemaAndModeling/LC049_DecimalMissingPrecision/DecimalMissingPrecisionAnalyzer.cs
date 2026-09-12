@@ -228,6 +228,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     // base type that declares the property (Entity<Base>().Property(b => b.Price)).
                     configured = IsConfiguredOrIgnored(scan, entityType, property.Name) ||
                                  IsConfiguredOrIgnored(scan, current, property.Name);
+
+                    // EF shares one mapped property across the hierarchy: configuring
+                    // Entity<Derived>().Property(p => p.Price) also configures the
+                    // property BaseOrder.Price maps to.
+                    if (!configured)
+                        configured = IsConfiguredOnHierarchy(scan, current, property.Name, dbSetEntities);
                 }
 
                 if (!configured && isOwned)
@@ -257,14 +263,78 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
         foreach (var (owner, navigation) in usages)
         {
-            var key = GetOwnedPropertyKey(owner, navigation, propertyName);
-            if (!scan.ConfiguredProperties.Contains(key) &&
-                !scan.IgnoredProperties.Contains(key))
-                return false;
+            if (IsOwnedUsageConfigured(scan, owner, navigation, propertyName))
+                continue;
+
+            // The navigation may be declared on a base of the recorded owner:
+            // Entity<Base>().OwnsOne(o => o.Total) configures Order.Total too.
+            var declaringOwner = FindNavigationDeclaringType(owner, navigation);
+            if (declaringOwner != null &&
+                IsOwnedUsageConfigured(scan, declaringOwner, navigation, propertyName))
+                continue;
+
+            return false;
         }
 
         return true;
     }
+
+    private static bool IsOwnedUsageConfigured(
+        ConfigurationScan scan,
+        INamedTypeSymbol owner,
+        string navigation,
+        string propertyName)
+    {
+        var key = GetOwnedPropertyKey(owner, navigation, propertyName);
+        return scan.ConfiguredProperties.Contains(key) || scan.IgnoredProperties.Contains(key);
+    }
+
+    private static INamedTypeSymbol? FindNavigationDeclaringType(INamedTypeSymbol owner, string navigation)
+    {
+        var current = owner;
+        while (current != null && current.SpecialType != SpecialType.System_Object)
+        {
+            foreach (var member in current.GetMembers(navigation))
+            {
+                if (member is IPropertySymbol)
+                    return current;
+            }
+
+            current = current.BaseType;
+        }
+
+        return null;
+    }
+
+    private static bool IsConfiguredOnHierarchy(
+        ConfigurationScan scan,
+        INamedTypeSymbol declaringType,
+        string propertyName,
+        HashSet<INamedTypeSymbol> dbSetEntities)
+    {
+        // Any DbSet entity deriving from the declaring type shares the mapped property.
+        foreach (var entity in dbSetEntities)
+        {
+            if (SymbolEqualityComparer.Default.Equals(entity, declaringType))
+                continue;
+
+            var current = entity.BaseType;
+            while (current != null && current.SpecialType != SpecialType.System_Object)
+            {
+                if (SymbolEqualityComparer.Default.Equals(current, declaringType))
+                {
+                    if (IsConfiguredOrIgnored(scan, entity, propertyName))
+                        return true;
+                    break;
+                }
+
+                current = current.BaseType;
+            }
+        }
+
+        return false;
+    }
+
 
     private static bool IsDecimal(ITypeSymbol type)
     {
@@ -282,6 +352,21 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
     }
 
     private static bool HasPrecisionSuppressingAttribute(IPropertySymbol property)
+    {
+        // Mapping attributes are inherited across overrides: check the override chain.
+        var current = property;
+        while (current != null)
+        {
+            if (HasPrecisionSuppressingAttributeCore(current))
+                return true;
+
+            current = current.OverriddenProperty;
+        }
+
+        return false;
+    }
+
+    private static bool HasPrecisionSuppressingAttributeCore(IPropertySymbol property)
     {
         foreach (var attribute in property.GetAttributes())
         {
@@ -368,6 +453,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         public bool AppliesAllConfigurations { get; set; }
 
         public HashSet<INamedTypeSymbol> AppliedConfigTypes { get; } =
+            new(SymbolEqualityComparer.Default);
+
+        public HashSet<INamedTypeSymbol> ExcludedConfigTypes { get; } =
             new(SymbolEqualityComparer.Default);
 
         public HashSet<IAssemblySymbol> AppliedAssemblies { get; } =
