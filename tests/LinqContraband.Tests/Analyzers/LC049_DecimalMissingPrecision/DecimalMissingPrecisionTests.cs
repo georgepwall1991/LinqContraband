@@ -6441,4 +6441,195 @@ namespace NsB
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestInnocent_PartialClassFieldConfiguration_ShouldNotTrigger()
+    {
+        // The field initializer lives in another syntax tree; its own semantic
+        // model resolves the concrete configuration type.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfiguration(_config);
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        var partial = @"
+namespace TestNamespace
+{
+    public partial class MyDbContext
+    {
+        private readonly Microsoft.EntityFrameworkCore.IEntityTypeConfiguration<Order> _config = new OrderConfiguration();
+    }
+
+    public class OrderConfiguration : Microsoft.EntityFrameworkCore.IEntityTypeConfiguration<Order>
+    {
+        public void Configure(Microsoft.EntityFrameworkCore.Metadata.Builders.EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+}";
+
+        var testObj = new Microsoft.CodeAnalysis.CSharp.Testing.CSharpAnalyzerTest<
+            LinqContraband.Analyzers.LC049_DecimalMissingPrecision.DecimalMissingPrecisionAnalyzer,
+            Microsoft.CodeAnalysis.Testing.Verifiers.XUnitVerifier>();
+        testObj.TestState.Sources.Add(test);
+        testObj.TestState.Sources.Add(partial);
+        await testObj.RunAsync();
+    }
+
+    [Fact]
+    public async Task TestCrime_FindPropertyLocalScopesToProperty_ShouldTrigger()
+    {
+        // var p = ...Metadata.FindProperty(""Price"") tracks a property-scoped
+        // local; Tax stays unconfigured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Metadata.FindProperty(""Price"");
+            p.SetPrecision(18);
+            p.SetScale(4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+        public decimal {|LC049:Tax|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_OverrideRemovalClearsSharedProperty_ShouldTrigger()
+    {
+        // Derived.Price overrides Base.Price — one shared column. Removing
+        // facets through Derived clears the Base configuration.
+        var test = Usings + Mocks + @"
+        public DbSet<Base> Bases { get; set; }
+        public DbSet<Derived> Deriveds { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Base>().Property(b => b.Price).HasPrecision(18, 4);
+            var p = modelBuilder.Entity<Derived>().Property(d => d.Price);
+            p.Metadata.SetPrecision(null);
+            p.Metadata.SetScale(null);
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        public virtual decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Derived : Base
+    {
+        public override decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_UnmappedBaseBulkRemovalDoesNotDefeatSibling_ShouldTrigger()
+    {
+        // Base is unmapped: A's removal loop records no Base key, so B's
+        // attribute survives — only A reports.
+        var test = Usings + Mocks + @"
+        public DbSet<A> As { get; set; }
+        public DbSet<B> Bs { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var p in modelBuilder.Entity<A>().Metadata.GetProperties())
+            {
+                p.SetPrecision(null);
+                p.SetScale(null);
+            }
+        }
+    }
+
+    public abstract class Base
+    {
+        public int Id { get; set; }
+        [Precision(18, 4)]
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class A : Base
+    {
+    }
+
+    public class B : Base
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_BulkReconfigurationClearsRemovals_ShouldNotTrigger()
+    {
+        // The entity-wide loop restores precision and scale after the
+        // per-property removal; the stale removal markers are cleared.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var q = modelBuilder.Entity<Order>().Property(o => o.Price);
+            q.Metadata.SetPrecision(null);
+            q.Metadata.SetScale(null);
+            foreach (var p in modelBuilder.Entity<Order>().Metadata.GetProperties())
+            {
+                p.SetPrecision(18);
+                p.SetScale(4);
+            }
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_NestedEntityClrName_ShouldNotTrigger()
+    {
+        // EF names nested types Outer+Order; the string overload resolves it.
+        var test = Usings + Mocks + @"
+        public DbSet<Outer.Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity(""TestNamespace.Outer+Order"").Property(""Price"").HasPrecision(18, 4);
+        }
+    }
+
+    public class Outer
+    {
+        public class Order
+        {
+            public int Id { get; set; }
+            public decimal Price { get; set; }
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }

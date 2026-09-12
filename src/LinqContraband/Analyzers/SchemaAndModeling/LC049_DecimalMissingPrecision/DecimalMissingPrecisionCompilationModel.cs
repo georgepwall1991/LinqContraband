@@ -52,11 +52,31 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             foreach (var type in GetAllTypes(cancellationToken))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (type.ToDisplayString() == typeName)
+                // EF names nested types with the CLR '+' separator
+                // (Outer+Order), not the C# display form.
+                if (type.ToDisplayString() == typeName || EfEntityName(type) == typeName)
                     return type;
             }
 
             return null;
+        }
+
+        /// <summary>
+        /// EF's entity-name form: namespace-qualified with '+' between nested
+        /// types (Namespace.Outer+Order).
+        /// </summary>
+        private static string EfEntityName(INamedTypeSymbol type)
+        {
+            var name = type.Name;
+            var containing = type.ContainingType;
+            while (containing != null)
+            {
+                name = containing.Name + "+" + name;
+                containing = containing.ContainingType;
+            }
+
+            var ns = type.ContainingNamespace;
+            return ns is { IsGlobalNamespace: false } ? ns.ToDisplayString() + "." + name : name;
         }
 
         private TypeIndex GetTypeIndex(CancellationToken cancellationToken)

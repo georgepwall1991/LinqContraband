@@ -1315,8 +1315,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         {
             foreach (var member in current.GetMembers(propertyName))
             {
-                if (member is IPropertySymbol)
-                    return current;
+                if (member is IPropertySymbol property)
+                {
+                    // EF maps one column per property: an override shares the
+                    // base declaration's column, so the declaring type is the
+                    // rootmost override's containing type.
+                    var root = property;
+                    while (root.OverriddenProperty != null)
+                        root = root.OverriddenProperty;
+
+                    return root.ContainingType;
+                }
             }
 
             current = current.BaseType;
@@ -1481,7 +1490,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                                 continue;
 
                             affected.Add(GetPropertyKey(target.Type, member.Name));
-                            if (!SymbolEqualityComparer.Default.Equals(currentType, target.Type))
+                            // A base key is recorded only when the base is mapped:
+                            // unmapped CLR bases map each derived property
+                            // independently, so removing A's facets must not
+                            // defeat the attribute B still uses.
+                            if (!SymbolEqualityComparer.Default.Equals(currentType, target.Type) &&
+                                IsTypeInModel(scan, currentType, scan.ModelEntities))
                                 affected.Add(GetPropertyKey(currentType, member.Name));
                         }
 
@@ -1505,6 +1519,36 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     foreach (var facet in facets)
                         scan.ConfiguredEntityFacets.Add(entityPrefix + facet);
                     scan.ConfiguredEntityDecimals.Add(target.Type);
+
+                    // A bulk setter restores facets an earlier per-property
+                    // removal cleared; the stale removal markers must go.
+                    var restored = new HashSet<string>(
+                        scan.RemovedFacets
+                            .Where(k => k.StartsWith(entityPrefix, StringComparison.Ordinal)),
+                        StringComparer.Ordinal);
+                    var currentType = target.Type;
+                    while (currentType != null &&
+                           currentType.SpecialType != SpecialType.System_Object)
+                    {
+                        foreach (var member in currentType.GetMembers().OfType<IPropertySymbol>())
+                        {
+                            if (member.IsStatic || !IsDecimal(member.Type))
+                                continue;
+
+                            restored.Add(GetPropertyKey(target.Type, member.Name));
+                            if (!SymbolEqualityComparer.Default.Equals(currentType, target.Type) &&
+                                IsTypeInModel(scan, currentType, scan.ModelEntities))
+                                restored.Add(GetPropertyKey(currentType, member.Name));
+                        }
+
+                        currentType = currentType.BaseType;
+                    }
+
+                    foreach (var key in restored)
+                    {
+                        foreach (var facet in facets)
+                            scan.RemovedFacets.Remove(key + "|" + facet);
+                    }
                 }
             }
             return;
@@ -2263,7 +2307,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             if (initializer != null)
             {
-                var concrete = semanticModel.GetTypeInfo(initializer, cancellationToken).Type
+                // The initializer may live in another partial-class file; its
+                // own tree's semantic model resolves it.
+                var initializerModel = initializer.SyntaxTree == semanticModel.SyntaxTree
+                    ? semanticModel
+                    : locals.CompilationModel.Compilation.GetSemanticModel(initializer.SyntaxTree);
+                var concrete = initializerModel.GetTypeInfo(initializer, cancellationToken).Type
                     as INamedTypeSymbol;
                 if (concrete != null && concrete.TypeKind == TypeKind.Class)
                     return concrete;
@@ -3234,7 +3283,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     };
             }
 
-            var propertyCall = FindCallInReceiverChain(initializer, "Property");
+            var propertyCall = FindCallInReceiverChain(initializer, "Property") ??
+                               FindCallInReceiverChain(initializer, "FindProperty");
             if (propertyCall != null)
             {
                 var propertyName = ExtractPropertyName(propertyCall, SemanticModel, CancellationToken);
