@@ -138,6 +138,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
     {
         public PropertyBuilder Property<TProperty>(System.Linq.Expressions.Expression<Func<T, TProperty>> expression) => new PropertyBuilder();
         public EntityTypeBuilder<T> Ignore(System.Linq.Expressions.Expression<Func<T, object>> expression) => this;
+        public EntityTypeBuilder<T> HasBaseType(Type baseType) => this;
         public OwnedNavigationBuilder<T, TOwned> OwnsOne<TOwned>(System.Linq.Expressions.Expression<Func<T, TOwned>> navigation) => new OwnedNavigationBuilder<T, TOwned>();
         public EntityTypeBuilder<T> OwnsOne<TOwned>(System.Linq.Expressions.Expression<Func<T, TOwned>> navigation, Action<OwnedNavigationBuilder<T, TOwned>> buildAction) => this;
         public OwnedNavigationBuilder<T, object> OwnsOne(Type ownedType, string navigationName) => new OwnedNavigationBuilder<T, object>();
@@ -6625,6 +6626,149 @@ namespace TestNamespace
         {
             public int Id { get; set; }
             public decimal Price { get; set; }
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_DerivedPrecisionAttribute_ShouldNotTrigger()
+    {
+        // MoneyPrecisionAttribute : PrecisionAttribute applies precision; EF
+        // reads the base attribute.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class MoneyPrecisionAttribute : PrecisionAttribute
+    {
+        public MoneyPrecisionAttribute() : base(18, 4) {}
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        [MoneyPrecision]
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_InheritedNotMappedEntity_ShouldNotTrigger()
+    {
+        // [NotMapped] is inherited: Order derives from a [NotMapped] base and
+        // is excluded unless explicitly remapped.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    [NotMapped]
+    public class Base
+    {
+        public int Id { get; set; }
+    }
+
+    public class Order : Base
+    {
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_DirectlyInvokedDelegate_ShouldNotTrigger()
+    {
+        // configure(b.Entity<Order>()) invokes the stored lambda at the call
+        // site with the argument bound.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            System.Action<EntityTypeBuilder<Order>> configure =
+                e => e.Property(o => o.Price).HasPrecision(18, 4);
+            configure(modelBuilder.Entity<Order>());
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_DetachedEntityDoesNotShareBaseConfiguration_ShouldTrigger()
+    {
+        // HasBaseType(null) detaches Derived from Base: Base.Price's
+        // configuration does not cover Derived.Price.
+        var test = Usings + Mocks + @"
+        public DbSet<Base> Bases { get; set; }
+        public DbSet<Derived> Deriveds { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Base>().Property(b => b.Price).HasPrecision(18, 4);
+            modelBuilder.Entity<Derived>().HasBaseType(null);
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Derived : Base
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_OwnedUsageRemovalDefeatsTypeConfiguration_ShouldTrigger()
+    {
+        // The [EntityTypeConfiguration] configures Money.Amount, but the
+        // OwnsOne callback removes both facets for the Order.Total usage.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total, b =>
+            {
+                var p = b.Property(m => m.Amount);
+                p.Metadata.SetPrecision(null);
+                p.Metadata.SetScale(null);
+            });
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    [EntityTypeConfiguration(typeof(MoneyConfiguration))]
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+
+    public class MoneyConfiguration : IEntityTypeConfiguration<Money>
+    {
+        public void Configure(EntityTypeBuilder<Money> builder)
+        {
+            builder.Property(m => m.Amount).HasPrecision(18, 4);
         }
     }
 }";

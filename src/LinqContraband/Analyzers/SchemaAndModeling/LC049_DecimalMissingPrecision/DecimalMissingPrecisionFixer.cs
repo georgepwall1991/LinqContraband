@@ -62,10 +62,17 @@ public sealed class DecimalMissingPrecisionFixer : CodeFixProvider
         {
             foreach (var attribute in propertyDecl.AttributeLists.SelectMany(l => l.Attributes))
             {
-                if (semanticModel.GetTypeInfo(attribute, context.CancellationToken).Type is
-                    { Name: "PrecisionAttribute" } attributeType &&
-                    attributeType.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
-                    return;
+                // Derived attributes (MoneyPrecisionAttribute : PrecisionAttribute)
+                // apply precision too — a second [Precision] narrows the scale.
+                var attributeType = semanticModel.GetTypeInfo(attribute, context.CancellationToken).Type;
+                for (var current = attributeType;
+                     current != null;
+                     current = current.BaseType)
+                {
+                    if (current.Name == "PrecisionAttribute" &&
+                        current.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+                        return;
+                }
             }
         }
 

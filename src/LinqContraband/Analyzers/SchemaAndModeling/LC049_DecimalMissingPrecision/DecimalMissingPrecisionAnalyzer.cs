@@ -311,12 +311,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
     {
         if (ownedEntities.Contains(type)) return true;
 
-        foreach (var attribute in type.GetAttributes())
+        // [Owned] is inherited: a Money : BaseOwned type is owned too.
+        for (var current = type; current != null; current = current.BaseType)
         {
-            var attributeClass = attribute.AttributeClass;
-            if (attributeClass?.Name == "OwnedAttribute" &&
-                attributeClass.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
-                return true;
+            foreach (var attribute in current.GetAttributes())
+            {
+                var attributeClass = attribute.AttributeClass;
+                if (attributeClass?.Name == "OwnedAttribute" &&
+                    attributeClass.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+                    return true;
+            }
         }
 
         return false;
@@ -396,16 +400,20 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 var configured = false;
                 if (isDbSetEntity)
                 {
+                    // HasBaseType(null) detaches the entity from its CLR base:
+                    // the base's mapped properties are not shared with it.
+                    var detached = scan.DetachedEntities.Contains(entityType);
+
                     // EF accepts configuration on either the concrete entity or the mapped
                     // base type that declares the property (Entity<Base>().Property(b => b.Price)).
                     configured = IsConfiguredOrIgnored(scan, entityType, property.Name) ||
-                                 IsConfiguredOrIgnored(scan, current, property.Name);
+                                 (!detached && IsConfiguredOrIgnored(scan, current, property.Name));
 
                     // An override shares the mapped property with its base
                     // declaration: Entity<Base>().Property(b => b.Price) configures
                     // the column Order.Price maps to.
                     var overridden = property.OverriddenProperty;
-                    while (!configured && overridden != null)
+                    while (!configured && !detached && overridden != null)
                     {
                         if (IsTypeInModel(scan, overridden.ContainingType, modelEntities) &&
                             IsConfiguredOrIgnored(scan, overridden.ContainingType, overridden.Name))
@@ -417,7 +425,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     // EF shares one mapped property across the hierarchy: configuring
                     // Entity<Derived>().Property(p => p.Price) also configures the
                     // property BaseOrder.Price maps to.
-                    if (!configured)
+                    if (!configured && !detached)
                         configured = IsConfiguredOnHierarchy(scan, current, property.Name, modelEntities);
                 }
 
@@ -451,9 +459,21 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             return false;
 
         // An IEntityTypeConfiguration<Money> configures the owned type directly;
-        // its key carries no owner or navigation.
+        // its key carries no owner or navigation. A usage whose removals cleared
+        // every facet still needs configuration.
         if (IsConfiguredOrIgnored(scan, ownedType, propertyName))
+        {
+            foreach (var (owner, navigation) in usages)
+            {
+                var usageKey = GetOwnedPropertyKey(owner, navigation, propertyName);
+                var removedSome = scan.RemovedFacets.Any(f =>
+                    f.StartsWith(usageKey + "|", System.StringComparison.Ordinal));
+                if (removedSome && !HasAnyConfiguredFacet(scan, usageKey))
+                    return false;
+            }
+
             return true;
+        }
 
         foreach (var (owner, navigation) in usages)
         {
@@ -626,12 +646,30 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             var name = attributeClass.Name;
             var ns = attributeClass.ContainingNamespace?.ToString();
 
-            if (name == "PrecisionAttribute" && ns == "Microsoft.EntityFrameworkCore")
+            // Derived attributes (MoneyPrecisionAttribute : PrecisionAttribute)
+            // apply precision too; EF reads the base attribute.
+            var isPrecision = false;
+            for (var attributeBase = attributeClass;
+                 attributeBase != null;
+                 attributeBase = attributeBase.BaseType)
+            {
+                if (attributeBase.Name == "PrecisionAttribute" &&
+                    attributeBase.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+                {
+                    isPrecision = true;
+                    break;
+                }
+            }
+
+            if (isPrecision)
             {
                 // [Precision(18)] supplies precision only; the two-argument
-                // constructor supplies scale too.
+                // constructor supplies scale too. A derived attribute's own
+                // constructor arguments do not map to the base's parameters, so
+                // assume both facets are supplied.
                 (facets ??= new List<string>()).Add("precision");
-                if (attribute.ConstructorArguments.Length >= 2)
+                if (attribute.ConstructorArguments.Length >= 2 ||
+                    attributeClass.Name != "PrecisionAttribute")
                     facets.Add("scale");
             }
 
@@ -785,18 +823,30 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             }
         }
 
-
         return false;
     }
 
     private static bool HasNotMappedAttribute(ISymbol symbol)
     {
-        foreach (var attribute in symbol.GetAttributes())
+        // [NotMapped] is inherited: a type deriving from a [NotMapped] base is
+        // excluded unless explicitly remapped.
+        var current = symbol;
+        while (current != null)
         {
-            var attributeClass = attribute.AttributeClass;
-            if (attributeClass?.Name == "NotMappedAttribute" &&
-                attributeClass.ContainingNamespace?.ToString() == "System.ComponentModel.DataAnnotations.Schema")
-                return true;
+            foreach (var attribute in current.GetAttributes())
+            {
+                var attributeClass = attribute.AttributeClass;
+                if (attributeClass?.Name == "NotMappedAttribute" &&
+                    attributeClass.ContainingNamespace?.ToString() == "System.ComponentModel.DataAnnotations.Schema")
+                    return true;
+            }
+
+            current = current switch
+            {
+                INamedTypeSymbol type => type.BaseType,
+                IPropertySymbol property => property.OverriddenProperty,
+                _ => null
+            };
         }
 
         return false;
@@ -814,6 +864,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
     private sealed class ConfigurationScan
     {
+        // Entity<T>().HasBaseType(null) detaches T from its CLR base in the EF
+        // model: base-declared properties are not shared with it.
+        public HashSet<INamedTypeSymbol> DetachedEntities { get; } =
+            new(SymbolEqualityComparer.Default);
+
         public HashSet<INamedTypeSymbol> OwnedEntities { get; } =
             new(SymbolEqualityComparer.Default);
 

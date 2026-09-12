@@ -367,6 +367,25 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         semanticModel, cancellationToken);
                     break;
 
+                case "HasBaseType":
+                    // Entity<Derived>().HasBaseType(null) detaches the entity
+                    // from its CLR base in the EF model.
+                    if (invocation.ArgumentList.Arguments.Count == 1 &&
+                        semanticModel.GetConstantValue(
+                            invocation.ArgumentList.Arguments[0].Expression, cancellationToken)
+                            is { HasValue: true, Value: null })
+                    {
+                        var entityCall = FindCallInReceiverChain(invocation, "Entity");
+                        if (entityCall != null &&
+                            ResolveEntityTypeArgument(entityCall, compilationModel,
+                                semanticModel, cancellationToken, locals) is { Type: { } detached })
+                        {
+                            scan.DetachedEntities.Add(detached);
+                        }
+                    }
+
+                    break;
+
                 case "ApplyConfigurationsFromAssembly":
                     RecordApplyConfigurationsFromAssembly(invocation, compilationModel, locals, scan,
                         semanticModel, cancellationToken);
@@ -521,6 +540,57 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         var resolved = semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol
             as IMethodSymbol;
+
+        // configure(b.Entity<Order>()) invokes a stored delegate directly: its
+        // reaching lambda runs at this call site with the argument bound.
+        if (resolved?.MethodKind == MethodKind.DelegateInvoke &&
+            invocation.Expression is IdentifierNameSyntax delegateIdentifier &&
+            semanticModel.GetSymbolInfo(delegateIdentifier, cancellationToken).Symbol
+                is ILocalSymbol delegateLocal &&
+            FindStoredLambda(delegateLocal, locals, invocation.SpanStart, cancellationToken)
+                is { } invokedLambda)
+        {
+            var lambdaKey = ((ISymbol)delegateLocal.OriginalDefinition, (INamedTypeSymbol?)null);
+            if (scan.VisitingHelpers.Add(lambdaKey))
+            {
+                try
+                {
+                    var boundParameters = new Dictionary<ISymbol, PropertyContext>(
+                        SymbolEqualityComparer.Default);
+                    var ownParameters = invokedLambda switch
+                    {
+                        SimpleLambdaExpressionSyntax simple => new[] { simple.Parameter },
+                        ParenthesizedLambdaExpressionSyntax parenthesized =>
+                            parenthesized.ParameterList.Parameters.ToArray(),
+                        _ => System.Array.Empty<ParameterSyntax>()
+                    };
+                    var arguments = invocation.ArgumentList.Arguments;
+                    for (var i = 0; i < ownParameters.Length && i < arguments.Count; i++)
+                    {
+                        if (semanticModel.GetDeclaredSymbol(ownParameters[i], cancellationToken)
+                                is not { } parameterSymbol)
+                            continue;
+
+                        var argumentContext = ResolveArgumentBuilderContext(
+                            arguments[i].Expression, locals, cancellationToken);
+                        if (argumentContext != null)
+                            boundParameters[parameterSymbol] = argumentContext;
+                    }
+
+                    ProcessConfigurationSyntax(invokedLambda, compilationModel, null, scan,
+                        cancellationToken, parameterEntities: boundParameters,
+                        dispatchType: locals.DispatchType, enclosingLocals: locals,
+                        enclosingCallSite: invocation.SpanStart);
+                }
+                finally
+                {
+                    scan.VisitingHelpers.Remove(lambdaKey);
+                }
+            }
+
+            return;
+        }
+
         var method = resolved?.ReducedFrom ?? resolved;
 
         // A partial definition (OnModelCreatingPartial) has no body; the
@@ -1727,6 +1797,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         RemoveKeysWithPrefix(scan.ConfiguredEntityFacets, prefix);
         scan.ExplicitEntities.Remove(entity);
         scan.ModelEntities.Remove(entity);
+        scan.DetachedEntities.Remove(entity);
         scan.ConfiguredEntityDecimals.Remove(entity);
     }
 
