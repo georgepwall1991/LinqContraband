@@ -5087,4 +5087,278 @@ namespace NsB
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestCrime_CallbackStatementsRunInOrder_ShouldTrigger()
+    {
+        // Inside an Entity<T>(e => ...) callback the statements run in source
+        // order: the later HasColumnType(null) clears the earlier column type.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>(e =>
+            {
+                e.Property(o => o.Price).HasColumnType(""decimal(18,4)"");
+                e.Property(o => o.Price).HasColumnType(null);
+            });
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_AssemblyConfigsApplyInFullNameOrder_ShouldNotTrigger()
+    {
+        // EF applies discovered configurations in Type.FullName order: AReset
+        // runs before ZSet, so the column type survives.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfigurationsFromAssembly(typeof(MyDbContext).Assembly);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class ZSet : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasColumnType(""decimal(18,4)"");
+        }
+    }
+
+    public class AReset : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasColumnType(null);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_NullScaleKeepsPrecision_ShouldNotTrigger()
+    {
+        // HasPrecision(18, 4) sets precision and scale; SetScale(null) removes
+        // only the scale facet — explicit precision remains.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price);
+            p.HasPrecision(18, 4);
+            p.Metadata.SetScale(null);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_DeadBranchRemoval_ShouldNotTrigger()
+    {
+        // if (false) never runs: the clearing call inside it cannot erase the
+        // real column-type configuration.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price)
+                .HasColumnType(""decimal(18,4)"");
+            if (false)
+                modelBuilder.Entity<Order>().Property(o => o.Price)
+                    .HasColumnType(null);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_FindEntityTypeScopesToNamedEntity_ShouldTrigger()
+    {
+        // FindEntityType(typeof(Order)).FindProperty(""Price"") configures only
+        // Order.Price; Invoice.Price still warns.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Model.FindEntityType(typeof(Order))
+                .FindProperty(""Price"").SetPrecision(18);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_StoredCallbackConfiguresOnlyItsEntity_ShouldTrigger()
+    {
+        // The Action<EntityTypeBuilder<Order>> local configures Order.Price when
+        // passed to Entity<Order>(cb); Invoice.Price still warns.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            Action<EntityTypeBuilder<Order>> configure =
+                e => e.Property(o => o.Price).HasPrecision(18, 4);
+            modelBuilder.Entity<Order>(configure);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_OwnsOneOverridesNotMappedNavigation_ShouldTrigger()
+    {
+        // OwnsOne(o => o.Total) maps the navigation explicitly even though it
+        // carries [NotMapped]; Money.Amount still needs precision.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        [NotMapped]
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_OwnsOneAfterIgnore_ShouldTrigger()
+    {
+        // Ignore(o => o.Total) then OwnsOne(o => o.Total): the explicit call
+        // maps the navigation, so Money.Amount warns.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Ignore(o => o.Total);
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_FluentRemovalDefeatsPrecisionAttribute_ShouldTrigger()
+    {
+        // [Precision(18, 4)] is overridden by fluent configuration: removing
+        // both facets through metadata leaves the property unconfigured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price);
+            p.Metadata.SetPrecision(null);
+            p.Metadata.SetScale(null);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        [Precision(18, 4)]
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }

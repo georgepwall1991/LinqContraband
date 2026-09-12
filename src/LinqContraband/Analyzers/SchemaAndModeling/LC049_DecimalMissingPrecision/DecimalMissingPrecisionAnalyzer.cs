@@ -155,10 +155,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                         continue;
 
                     // A [NotMapped] or Ignore()'d navigation never materializes the owned
-                    // mapping; the Ignore may target the declaring base type.
-                    if (HasNotMappedAttribute(property) ||
-                        scan.IgnoredProperties.Contains(GetPropertyKey(entity, property.Name)) ||
-                        scan.IgnoredProperties.Contains(GetPropertyKey(currentEntity, property.Name)))
+                    // mapping — unless an explicit OwnsOne/OwnsMany call maps it
+                    // anyway (fluent wins). The Ignore may target the declaring base.
+                    var explicitlyMappedNavigation =
+                        scan.ExplicitOwnedNavigations.Contains(GetPropertyKey(entity, property.Name)) ||
+                        scan.ExplicitOwnedNavigations.Contains(GetPropertyKey(currentEntity, property.Name));
+                    if (!explicitlyMappedNavigation &&
+                        (HasNotMappedAttribute(property) ||
+                         scan.IgnoredProperties.Contains(GetPropertyKey(entity, property.Name)) ||
+                         scan.IgnoredProperties.Contains(GetPropertyKey(currentEntity, property.Name))))
                         continue;
 
                     var ownedType = ResolveOwnedElementType(propertyType);
@@ -338,7 +343,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     property.GetMethod.DeclaredAccessibility != Accessibility.Public) continue;
                 if (property.DeclaredAccessibility != Accessibility.Public) continue;
                 if (!IsDecimal(property.Type)) continue;
-                if (HasPrecisionSuppressingAttribute(property)) continue;
+                if (HasPrecisionSuppressingAttribute(property, scan, entityType, current)) continue;
                 // [NotMapped] suppresses convention mapping, but an explicit
                 // Property() call maps the property anyway — fluent wins.
                 if (HasNotMappedAttributeInChain(property) &&
@@ -534,14 +539,29 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                named.TypeArguments[0].SpecialType == SpecialType.System_Decimal;
     }
 
-    private static bool HasPrecisionSuppressingAttribute(IPropertySymbol property)
+    private static bool HasPrecisionSuppressingAttribute(
+        IPropertySymbol property,
+        ConfigurationScan scan,
+        INamedTypeSymbol entityType,
+        INamedTypeSymbol declaringType)
     {
         // Mapping attributes are inherited across overrides: check the override chain.
         var current = property;
         while (current != null)
         {
-            if (HasPrecisionSuppressingAttributeCore(current))
-                return true;
+            var suppliedFacets = AttributeSuppliedFacets(current);
+            if (suppliedFacets.Length > 0)
+            {
+                // Fluent configuration overrides attributes: a null-valued setter
+                // that removed every facet the attribute supplies defeats it.
+                var defeated = suppliedFacets.All(facet =>
+                    scan.RemovedFacets.Contains(
+                        GetPropertyKey(entityType, property.Name) + "|" + facet) ||
+                    scan.RemovedFacets.Contains(
+                        GetPropertyKey(declaringType, property.Name) + "|" + facet));
+                if (!defeated)
+                    return true;
+            }
 
             current = current.OverriddenProperty;
         }
@@ -549,7 +569,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    private static bool HasPrecisionSuppressingAttributeCore(IPropertySymbol property)
+    private static string[] AttributeSuppliedFacets(IPropertySymbol property)
     {
         foreach (var attribute in property.GetAttributes())
         {
@@ -560,21 +580,21 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             var ns = attributeClass.ContainingNamespace?.ToString();
 
             if (name == "PrecisionAttribute" && ns == "Microsoft.EntityFrameworkCore")
-                return true;
-
+                return new[] { "precision", "scale" };
 
             if (name == "ColumnAttribute" && ns == "System.ComponentModel.DataAnnotations.Schema")
             {
                 foreach (var named in attribute.NamedArguments)
                 {
                     if (named.Key == "TypeName")
-                        return true;
+                        return new[] { "columntype" };
                 }
             }
         }
 
-        return false;
+        return System.Array.Empty<string>();
     }
+
 
     private static bool IsConfiguredOrIgnored(ConfigurationScan scan, INamedTypeSymbol entityType, string propertyName)
     {
@@ -711,6 +731,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         // the column-type facet, leaving a recorded HasPrecision intact.
         public HashSet<string> ConfiguredFacets { get; } =
             new(System.StringComparer.Ordinal);
+
+        // Facets explicitly removed by a null-valued setter (key|facet). Fluent
+        // configuration overrides attributes, so a removed facet defeats a
+        // [Precision]/[Column(TypeName)] annotation.
+        public HashSet<string> RemovedFacets { get; } =
+            new(System.StringComparer.Ordinal);
         public HashSet<INamedTypeSymbol> IgnoredEntities { get; } =
             new(SymbolEqualityComparer.Default);
 
@@ -740,6 +766,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         // [NotMapped] — fluent configuration overrides the annotation.
         public HashSet<INamedTypeSymbol> ExplicitEntities { get; } =
             new(SymbolEqualityComparer.Default);
+
+        // An explicit OwnsOne/OwnsMany call maps the navigation even when it
+        // carries [NotMapped] or was Ignore()'d — fluent configuration wins.
+        public HashSet<string> ExplicitOwnedNavigations { get; } =
+            new(System.StringComparer.Ordinal);
 
         // Configuration types already scanned (config type, entity filter) — inline
         // call-site scans and the deferred queue share this set.

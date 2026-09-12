@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace LinqContraband.Analyzers.LC049_DecimalMissingPrecision;
@@ -248,8 +249,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         var invocations = syntax.DescendantNodes().OfType<InvocationExpressionSyntax>()
             .OrderBy(i => EvaluationOrderKey(i).Start)
             .ThenBy(i => EvaluationOrderKey(i).Length)
-            // Ties (calls inside the same callback) keep receiver-before-call
-            // order: the receiver's own span is shorter than the outer call's.
+            // Ties (calls inside the same callback) keep source order; a receiver
+            // shares its outer call's start, so span length breaks that tie.
+            .ThenBy(i => i.SpanStart)
             .ThenBy(i => i.Span.Length);
         foreach (var invocation in invocations)
         {
@@ -290,6 +292,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                             ApplyAttributeConfigurations(new[] { ownedType },
                                 compilationModel, scan, cancellationToken);
                         }
+
+                        // An explicit OwnsOne/OwnsMany maps the navigation even
+                        // when it carries [NotMapped] or was Ignore()'d earlier.
+                        var owner = ResolveOwnerEntity(invocation, locals, cancellationToken);
+                        var navigation = ExtractNavigationName(invocation, locals.SemanticModel,
+                            cancellationToken);
+                        if (owner.Type != null && navigation != null)
+                            scan.ExplicitOwnedNavigations.Add(
+                                owner.Type.ToDisplayString() + "|" + navigation);
                     }
 
                     // A method-group callback (OwnsOne(o => o.Total, ConfigureOwned))
@@ -914,13 +925,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         // the property stays mapped but loses that facet's configuration.
         var removesConfiguration = RemovesConfigurationValue(invocation, locals.SemanticModel,
             cancellationToken);
-        var facet = (invocation.Expression as MemberAccessExpressionSyntax)?.Name.Identifier.Text
+        var facets = (invocation.Expression as MemberAccessExpressionSyntax)?.Name.Identifier.Text
             switch
         {
-            "HasPrecision" or "SetPrecision" or "SetScale" or "HavePrecision" => "precision",
-            "HasColumnType" or "SetColumnType" or "HaveColumnType" => "columntype",
-            "HasConversion" or "HaveConversion" => "conversion",
-            _ => "fluent"
+            // HasPrecision sets both facets; clearing one leaves the other.
+            "HasPrecision" or "HavePrecision" => new[] { "precision", "scale" },
+            "SetPrecision" => new[] { "precision" },
+            "SetScale" => new[] { "scale" },
+            "HasColumnType" or "SetColumnType" or "HaveColumnType" => new[] { "columntype" },
+            "HasConversion" or "HaveConversion" => new[] { "conversion" },
+            _ => new[] { "fluent" }
         };
 
         // Precision set on model metadata (b.Model.GetEntityTypes() iteration with
@@ -941,9 +955,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             {
                 var metadataContext = ResolvePropertyContext(metadataProperty, locals, cancellationToken);
                 if (removesConfiguration)
-                    RecordConfigurationRemoval(scan, metadataContext, metadataName, facet);
+                    RecordConfigurationRemoval(scan, metadataContext, metadataName, facets);
                 else
-                    RecordConfiguration(scan, metadataContext, metadataName, configured: true, facet);
+                    RecordConfiguration(scan, metadataContext, metadataName, configured: true, facets);
             }
             else if (invocation.Expression is MemberAccessExpressionSyntax metadataAccess &&
                      ExtractRootIdentifier(metadataAccess.Expression) is { } metadataRoot &&
@@ -955,14 +969,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 // var p = b.Entity<Order>().Property(o => o.Price);
                 // p.Metadata.SetPrecision(18) scopes to that property.
                 if (removesConfiguration)
-                    RecordConfigurationRemoval(scan, localResolution.Context, localName, facet);
+                    RecordConfigurationRemoval(scan, localResolution.Context, localName, facets);
                 else
-                    RecordConfiguration(scan, localResolution.Context, localName, configured: true, facet);
+                    RecordConfiguration(scan, localResolution.Context, localName, configured: true, facets);
             }
             else
             {
                 RecordMetadataIteration(invocation, locals, scan, removesConfiguration,
-                    cancellationToken);
+                    facets, cancellationToken);
             }
 
             return;
@@ -991,9 +1005,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             }
 
             if (removesConfiguration)
-                RecordConfigurationRemoval(scan, extensionContext, extensionPropertyName, facet);
+                RecordConfigurationRemoval(scan, extensionContext, extensionPropertyName, facets);
             else
-                RecordConfiguration(scan, extensionContext, extensionPropertyName, configured: true, facet);
+                RecordConfiguration(scan, extensionContext, extensionPropertyName, configured: true, facets);
             return;
         }
 
@@ -1069,9 +1083,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         }
 
         if (removesConfiguration)
-            RecordConfigurationRemoval(scan, context, propertyName, facet);
+            RecordConfigurationRemoval(scan, context, propertyName, facets);
         else
-            RecordConfiguration(scan, context, propertyName, configured: true, facet);
+            RecordConfiguration(scan, context, propertyName, configured: true, facets);
     }
 
     /// <summary>
@@ -1125,12 +1139,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     /// <summary>
     /// A null-valued setter (HasColumnType(null)) removes that facet's recorded
     /// configuration without unmapping the property or erasing other facets.
+    /// The removal is remembered: fluent configuration overrides attributes, so
+    /// a removed facet also defeats a [Precision]/[Column(TypeName)] annotation.
     /// </summary>
     private static void RecordConfigurationRemoval(
         ConfigurationScan scan,
         PropertyContext context,
         string propertyName,
-        string facet)
+        string[] facets)
     {
         if (context.IsShared)
             return;
@@ -1138,14 +1154,24 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (context.IsOwned)
         {
             var key = GetOwnedPropertyKey(context.OwnedOwner!, context.OwnedNavigation!, propertyName);
-            scan.ConfiguredFacets.Remove(key + "|" + facet);
+            foreach (var facet in facets)
+            {
+                scan.ConfiguredFacets.Remove(key + "|" + facet);
+                scan.RemovedFacets.Add(key + "|" + facet);
+            }
+
             if (!HasAnyConfiguredFacet(scan, key))
                 scan.ConfiguredProperties.Remove(key);
         }
         else if (context.EntityType != null)
         {
             var key = GetPropertyKey(context.EntityType, propertyName);
-            scan.ConfiguredFacets.Remove(key + "|" + facet);
+            foreach (var facet in facets)
+            {
+                scan.ConfiguredFacets.Remove(key + "|" + facet);
+                scan.RemovedFacets.Add(key + "|" + facet);
+            }
+
             if (!HasAnyConfiguredFacet(scan, key))
                 scan.ConfiguredProperties.Remove(key);
         }
@@ -1174,6 +1200,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         BuilderLocals locals,
         ConfigurationScan scan,
         bool removesConfiguration,
+        string[] facets,
         CancellationToken cancellationToken)
     {
         if (invocation.Expression is not MemberAccessExpressionSyntax access)
@@ -1237,7 +1264,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 var filteredContext = new PropertyContext
                     { EntityType = target.Type, IsShared = target.IsShared };
                 if (removesConfiguration)
-                    RecordConfigurationRemoval(scan, filteredContext, filtered, "precision");
+                    RecordConfigurationRemoval(scan, filteredContext, filtered, facets);
                 else
                     RecordConfiguration(scan, filteredContext, filtered, configured: true);
             }
@@ -1376,6 +1403,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         var context = ResolvePropertyContext(invocation, locals, cancellationToken);
         RecordConfiguration(scan, context, propertyName, configured: false);
+        // Ignoring a navigation also drops an earlier explicit OwnsOne/OwnsMany.
+        if (context.EntityType != null)
+            scan.ExplicitOwnedNavigations.Remove(
+                context.EntityType.ToDisplayString() + "|" + propertyName);
     }
 
     /// <summary>
@@ -1392,6 +1423,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         RemoveKeysWithPrefix(scan.IgnoredProperties, prefix);
         RemoveKeysWithPrefix(scan.IncludedProperties, prefix);
         RemoveKeysWithPrefix(scan.ConfiguredFacets, prefix);
+        RemoveKeysWithPrefix(scan.ExplicitOwnedNavigations, prefix);
+        RemoveKeysWithPrefix(scan.RemovedFacets, prefix);
         scan.ExplicitEntities.Remove(entity);
         scan.ConfiguredEntityDecimals.Remove(entity);
     }
@@ -1417,7 +1450,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         PropertyContext context,
         string propertyName,
         bool configured,
-        string? facet = null)
+        string[]? facets = null)
     {
         // Configuration on a shared-type (name-only) entity touches no CLR property.
         if (context.IsShared)
@@ -1430,7 +1463,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var key = GetOwnedPropertyKey(context.OwnedOwner!, context.OwnedNavigation!, propertyName);
             target.Add(key);
             if (configured)
-                scan.ConfiguredFacets.Add(key + "|" + (facet ?? "fluent"));
+                foreach (var facet in facets ?? new[] { "fluent" })
+                {
+                    scan.ConfiguredFacets.Add(key + "|" + facet);
+                    scan.RemovedFacets.Remove(key + "|" + facet);
+                }
             // Ignore discards earlier configuration; a later explicit Property()
             // mapping (RecordIncludedProperty) restores it without the precision.
             else
@@ -1445,7 +1482,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var key = GetPropertyKey(context.EntityType, propertyName);
             target.Add(key);
             if (configured)
-                scan.ConfiguredFacets.Add(key + "|" + (facet ?? "fluent"));
+                foreach (var facet in facets ?? new[] { "fluent" })
+                {
+                    scan.ConfiguredFacets.Add(key + "|" + facet);
+                    scan.RemovedFacets.Remove(key + "|" + facet);
+                }
             else
             {
                 scan.ConfiguredProperties.Remove(key);
@@ -1720,13 +1761,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (configInterface == null)
             return;
 
-        // Predicate-selected types recorded during this call.
+        // Predicate-selected types recorded during this call. EF applies
+        // configurations in Type.FullName order, not declaration order.
+        var selected = new List<(INamedTypeSymbol Config, INamedTypeSymbol? Entity)>();
         for (var index = appliedBefore; index < scan.AppliedConfigTypes.Count; index++)
-        {
-            var (config, entity) = scan.AppliedConfigTypes[index];
+            selected.Add(scan.AppliedConfigTypes[index]);
+
+        selected.Sort((a, b) => System.StringComparer.Ordinal.Compare(
+            a.Config.ToDisplayString(), b.Config.ToDisplayString()));
+        foreach (var (config, entity) in selected)
             ApplyConfigurationAtCallSite(config, entity, compilationModel, scan,
                 cancellationToken);
-        }
 
         // Filtered assemblies recorded during this call: everything except the
         // exclusions runs now.
@@ -1737,6 +1782,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (callAssemblies.Count == 0 && callFiltered.Count == 0)
             return;
 
+        var discovered = new List<INamedTypeSymbol>();
         foreach (var type in compilationModel.GetAllTypes(cancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1764,11 +1810,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 }
             }
 
-            if (!applies || !IsInstantiableConfiguration(type))
-                continue;
-
-            ApplyConfigurationAtCallSite(type, null, compilationModel, scan, cancellationToken);
+            if (applies && IsInstantiableConfiguration(type))
+                discovered.Add(type);
         }
+
+        // EF applies discovered configurations in Type.FullName order.
+        discovered.Sort((a, b) => System.StringComparer.Ordinal.Compare(
+            a.ToDisplayString(), b.ToDisplayString()));
+        foreach (var type in discovered)
+            ApplyConfigurationAtCallSite(type, null, compilationModel, scan, cancellationToken);
     }
 
     private static bool TryEvaluatePredicate(
@@ -2351,6 +2401,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         /// </summary>
         public bool IsExecuted(SyntaxNode node)
         {
+            var child = node;
             var current = node.Parent;
             while (current != null && current != _scope)
             {
@@ -2365,10 +2416,67 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         return false;
                 }
 
+                // Provably dead branches (if (false), false && ..., the unused arm
+                // of a constant conditional) never configure anything.
+                if (IsDeadBranch(current, child))
+                    return false;
+
+                child = current;
                 current = current.Parent;
             }
 
             return true;
+        }
+
+        private bool IsDeadBranch(SyntaxNode parent, SyntaxNode child)
+        {
+            switch (parent)
+            {
+                case IfStatementSyntax ifStatement:
+                    var condition = SemanticModel.GetConstantValue(ifStatement.Condition,
+                        CancellationToken);
+                    if (!condition.HasValue || condition.Value is not bool runs)
+                        return false;
+                    return runs
+                        ? ifStatement.Else != null &&
+                          ifStatement.Else.Statement.Span.Contains(child.Span)
+                        : ifStatement.Statement.Span.Contains(child.Span);
+
+                case WhileStatementSyntax whileStatement:
+                    return SemanticModel.GetConstantValue(whileStatement.Condition,
+                            CancellationToken) is { HasValue: true, Value: false } &&
+                           whileStatement.Statement.Span.Contains(child.Span);
+
+                case ForStatementSyntax forStatement:
+                    return forStatement.Condition != null &&
+                           SemanticModel.GetConstantValue(forStatement.Condition,
+                               CancellationToken) is { HasValue: true, Value: false } &&
+                           forStatement.Statement.Span.Contains(child.Span);
+
+                case ConditionalExpressionSyntax conditional:
+                    var branch = SemanticModel.GetConstantValue(conditional.Condition,
+                        CancellationToken);
+                    if (!branch.HasValue || branch.Value is not bool whenTrue)
+                        return false;
+                    return whenTrue
+                        ? conditional.WhenFalse.Span.Contains(child.Span)
+                        : conditional.WhenTrue.Span.Contains(child.Span);
+
+                case BinaryExpressionSyntax binary
+                    when binary.IsKind(SyntaxKind.LogicalAndExpression):
+                    return SemanticModel.GetConstantValue(binary.Left, CancellationToken) is
+                            { HasValue: true, Value: false } &&
+                           binary.Right.Span.Contains(child.Span);
+
+                case BinaryExpressionSyntax binary
+                    when binary.IsKind(SyntaxKind.LogicalOrExpression):
+                    return SemanticModel.GetConstantValue(binary.Left, CancellationToken) is
+                            { HasValue: true, Value: true } &&
+                           binary.Right.Span.Contains(child.Span);
+
+                default:
+                    return false;
+            }
         }
         public ExpressionSyntax? FindReachingWrite(ISymbol local, int position)
         {
@@ -2613,7 +2721,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return IsRooted(symbol, call.SpanStart, modelBuilderOnly, visiting);
         }
 
-        private ExpressionSyntax? FindLambdaUse(ISymbol heldLocal)
+        internal ExpressionSyntax? FindLambdaUse(ISymbol heldLocal)
         {
             foreach (var identifier in _scope.DescendantNodes().OfType<IdentifierNameSyntax>())
             {
@@ -2892,6 +3000,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return new PropertyContext { EntityType = target.Type, IsShared = target.IsShared };
         }
 
+        // modelBuilder.Model.FindEntityType(typeof(Order)).FindProperty("Price")
+        // scopes metadata setters to that entity.
+        var findEntityCall = FindCallInReceiverChain(propertyCall, "FindEntityType");
+        if (findEntityCall != null)
+        {
+            var target = ResolveEntityTypeArgument(findEntityCall, locals.CompilationModel,
+                locals.SemanticModel, cancellationToken);
+            return new PropertyContext { EntityType = target.Type, IsShared = target.IsShared };
+        }
+
         // Inside an OwnsOne/OwnsMany configuration lambda the builder targets the owned type.
         var enclosingOwns = FindEnclosingOwnsCall(propertyCall);
         if (enclosingOwns != null)
@@ -2932,7 +3050,19 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         // b => ... binds directly; (b) => ... binds through the parameter list.
         var lambda = parameterParent as LambdaExpressionSyntax
             ?? (parameterParent as ParameterListSyntax)?.Parent as LambdaExpressionSyntax;
-        if (lambda?.Parent is not ArgumentSyntax argument ||
+
+        // The lambda may be stored in a local first: var cb = b => ...;
+        // Entity<Order>(cb). Follow the local to the call that supplies it.
+        ExpressionSyntax? supplied = lambda;
+        while (supplied?.Parent is EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator })
+        {
+            if (locals.SemanticModel.GetDeclaredSymbol(declarator, cancellationToken) is not { } heldLocal)
+                return null;
+
+            supplied = locals.FindLambdaUse(heldLocal);
+        }
+
+        if (supplied?.Parent is not ArgumentSyntax argument ||
             argument.Parent is not ArgumentListSyntax argumentList ||
             argumentList.Parent is not InvocationExpressionSyntax call ||
             call.Expression is not MemberAccessExpressionSyntax memberAccess)
@@ -2950,7 +3080,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             case "OwnsMany":
                 // A nested OwnsOne inside another OwnsOne lambda targets the
                 // intermediate owned type, which we cannot resolve syntactically.
-                if (FindEnclosingOwnsCall(lambda) != null)
+                if (lambda != null && FindEnclosingOwnsCall(lambda) != null)
                     return new PropertyContext();
 
                 var owner = ResolveOwnerEntity(call, locals, cancellationToken);
