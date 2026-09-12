@@ -274,6 +274,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 if (property.DeclaredAccessibility != Accessibility.Public) continue;
                 if (!IsDecimal(property.Type)) continue;
                 if (HasPrecisionSuppressingAttribute(property)) continue;
+                if (scan.IgnoredConventionTypes.Contains(property.Type)) continue;
                 if (scan.AmbiguousConfiguredNames.Contains(property.Name)) continue;
 
                 // Properties<decimal>() conventions cover decimal AND decimal? properties;
@@ -544,6 +545,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         public HashSet<string> AmbiguousConfiguredNames { get; } =
             new(System.StringComparer.Ordinal);
 
+
+        // configurationBuilder.IgnoreAny<T>() removes the CLR type from convention
+        // mapping; no implicit column exists to warn about.
+        public HashSet<INamedTypeSymbol> IgnoredConventionTypes { get; } =
+            new(SymbolEqualityComparer.Default);
         public Dictionary<INamedTypeSymbol, List<(INamedTypeSymbol Owner, string Navigation)>> OwnedUsages { get; } =
             new(SymbolEqualityComparer.Default);
 

@@ -80,6 +80,7 @@ namespace Microsoft.EntityFrameworkCore
     {
         public PropertiesConfigurationBuilder<T> Properties<T>() => new PropertiesConfigurationBuilder<T>();
         public PropertiesConfigurationBuilder<object> Properties(Type type) => new PropertiesConfigurationBuilder<object>();
+        public void IgnoreAny<T>() {}
     }
 
     public static class RelationalPropertyBuilderExtensions
@@ -95,6 +96,8 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
         public PropertiesConfigurationBuilder<T> HavePrecision(int precision, int scale) => this;
         public PropertiesConfigurationBuilder<T> HaveColumnType(string typeName) => this;
         public PropertiesConfigurationBuilder<T> HaveConversion<TConversion>() => this;
+        public PropertiesConfigurationBuilder<T> SetPrecision(int precision) => this;
+        public PropertiesConfigurationBuilder<T> SetScale(int scale) => this;
     }
 
     public class EntityTypeBuilder
@@ -131,7 +134,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
 
 namespace TestNamespace
 {
-    public class MyDbContext : Microsoft.EntityFrameworkCore.DbContext
+    public partial class MyDbContext : Microsoft.EntityFrameworkCore.DbContext
     {";
 
     private const string MockEnd = @"
@@ -3771,6 +3774,164 @@ namespace NsB
     {
         public decimal Price { get; set; }
     }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_IgnoreAnyDecimal_ShouldNotTrigger()
+    {
+        // configurationBuilder.IgnoreAny<decimal>() removes decimal from
+        // convention mapping; no implicit column exists to warn about.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            configurationBuilder.IgnoreAny<decimal>();
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_SetPrecisionConvention_ShouldNotTrigger()
+    {
+        // SetPrecision/SetScale on Properties<decimal>() configure the convention
+        // just like HavePrecision.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            configurationBuilder.Properties<decimal>().SetPrecision(18).SetScale(4);
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ConventionBuilderHelperParameter_ShouldNotTrigger()
+    {
+        // A convention builder passed into a helper keeps its convention target.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            ConfigureDecimals(configurationBuilder.Properties<decimal>());
+        }
+
+        private static void ConfigureDecimals(PropertiesConfigurationBuilder<decimal> builder)
+        {
+            builder.HavePrecision(18, 4);
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_PartialHelperImplementation_ShouldNotTrigger()
+    {
+        // A partial method's implementation part carries the configuration; the
+        // definition part has no body.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            Configure(modelBuilder);
+        }
+
+        partial void Configure(ModelBuilder modelBuilder);
+    }
+
+    public partial class MyDbContext
+    {
+        partial void Configure(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_BaseCallSkipsVirtualDispatch_ShouldTrigger()
+    {
+        // base.Configure bypasses virtual dispatch: the base implementation runs,
+        // not the override that configures precision.
+        var test = Usings + Mocks + @"
+    }
+
+    public class ConcreteContext : BaseContext
+    {
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.Configure(modelBuilder);
+        }
+
+        protected override void Configure(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public abstract class BaseContext : DbContext
+    {
+        protected virtual void Configure(ModelBuilder modelBuilder)
+        {
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_InferredApplyConfiguration_ShouldNotTrigger()
+    {
+        // ApplyConfiguration(config) infers the entity from the argument type even
+        // without an explicit generic argument.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var config = new OrderConfiguration();
+            modelBuilder.ApplyConfiguration(config);
+        }
+    }
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
