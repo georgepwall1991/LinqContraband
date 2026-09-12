@@ -188,6 +188,18 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             // base member overridden further down, the runtime invokes the most
             // derived override. Scan that body, not the base implementation.
             configureMethod = FindMostDerivedOverride(type, configureMethod);
+
+            // A Configure inherited from a referenced library has no readable
+            // body; its configuration is unknown, not absent — treat the
+            // entity's decimals as configured rather than warn.
+            if (configureMethod.DeclaringSyntaxReferences.Length == 0 ||
+                configureMethod.DeclaringSyntaxReferences.All(r =>
+                    !compilationModel.Compilation.SyntaxTrees.Contains(r.SyntaxTree)))
+            {
+                scan.ConfiguredEntityDecimals.Add(entityType);
+                continue;
+            }
+
             foreach (var syntaxRef in configureMethod.DeclaringSyntaxReferences)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -683,11 +695,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         {
             // base.OnModelCreating(modelBuilder) into a referenced assembly runs
             // an unreadable hook: its configuration is unknown, not absent.
+            // EF Core's own DbContext implementations are empty — exempt them.
             if (invocation.Expression is MemberAccessExpressionSyntax
                 {
                     Expression: BaseExpressionSyntax,
                     Name.Identifier.Text: "OnModelCreating" or "ConfigureConventions"
-                })
+                } &&
+                method?.ContainingType?.ToDisplayString() !=
+                "Microsoft.EntityFrameworkCore.DbContext")
             {
                 scan.GlobalDecimalOpaque = true;
             }
