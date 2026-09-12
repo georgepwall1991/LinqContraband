@@ -7120,5 +7120,85 @@ namespace TestNamespace
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestCrime_FilteredSequenceAliasKeepsFilter_ShouldTrigger()
+    {
+        // var properties = ...GetProperties().Where(p => p.Name == "Price") keeps
+        // the filter through the local; Tax stays unconfigured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var properties = modelBuilder.Entity<Order>().Metadata.GetProperties()
+                .Where(p => p.Name == ""Price"");
+            foreach (var p in properties)
+            {
+                p.SetPrecision(18);
+                p.SetScale(4);
+            }
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+        public decimal {|LC049:Tax|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_UnknownFilterDoesNotRemoveGlobally_ShouldNotTrigger()
+    {
+        // The Where predicate selects a subset we cannot parse; removing facets
+        // inside it must not erase Price's configuration.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+            foreach (var p in modelBuilder.Entity<Order>().Metadata.GetProperties()
+                         .Where(p => p.Name == ""Tax"" || p.Name == ""Fee""))
+            {
+                p.SetPrecision(null);
+                p.SetScale(null);
+            }
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_GenericConventionHelper_ShouldNotTrigger()
+    {
+        // ConfigurePrecision<decimal>(configurationBuilder) substitutes
+        // T = decimal inside the helper: Properties<T>() configures decimals.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            ConfigurePrecision<decimal>(configurationBuilder);
+        }
+
+        private static void ConfigurePrecision<T>(ModelConfigurationBuilder builder)
+        {
+            builder.Properties<T>().HavePrecision(18, 4);
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 
 }

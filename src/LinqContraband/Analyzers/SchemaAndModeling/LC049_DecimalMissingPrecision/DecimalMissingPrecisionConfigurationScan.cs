@@ -1555,7 +1555,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             // The first non-identifier write is the iteration expression; keep it
             // for the Where filter while provenance resolution continues.
-            write ??= reaching;
+            if (write == null && reaching is not IdentifierNameSyntax)
+                write = reaching;
             entityWrite = reaching;
             if (reaching is IdentifierNameSyntax identifier)
             {
@@ -1606,6 +1607,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     RecordConfigurationRemoval(scan, filteredContext, filtered, facets);
                 else
                     RecordConfiguration(scan, filteredContext, filtered, configured: true, facets);
+            }
+            else if (whereCall != null && removesConfiguration)
+            {
+                // A Where filter we cannot parse (p.Name == "Tax" || ...) selects
+                // a subset: removing facets globally would erase unrelated
+                // configuration. Record nothing.
             }
             else if (target.Type != null)
             {
@@ -2018,7 +2025,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return GlobalConventionTarget.None;
 
         var type = ResolveTypeSyntax(typeSyntax, null,
-            locals.SemanticModel, cancellationToken);
+            locals.SemanticModel, cancellationToken, locals);
         if (type == null)
             return GlobalConventionTarget.None;
 
