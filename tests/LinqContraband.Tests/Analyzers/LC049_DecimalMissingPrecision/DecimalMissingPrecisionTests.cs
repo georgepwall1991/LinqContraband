@@ -5779,4 +5779,146 @@ namespace NsB
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestCrime_IgnoredEntityReappliedByConfiguration_ShouldTrigger()
+    {
+        // ApplyConfiguration calls Entity<T>() internally: the ignored entity is
+        // remapped, and its unconfigured decimal warns.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Ignore<Order>();
+            modelBuilder.ApplyConfiguration(new OrderConfiguration());
+        }
+    }
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+        }
+    }
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_FindEntityTypeMetadataIterationScopesToEntity_ShouldTrigger()
+    {
+        // FindEntityType(typeof(Order)) scopes the iteration to Order; Invoice's
+        // decimal stays unconfigured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var p in modelBuilder.Model.FindEntityType(typeof(Order)).GetProperties())
+            {
+                p.SetPrecision(18);
+                p.SetScale(4);
+            }
+        }
+    }
+" + OrderEntity + @"
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Total|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_UnmappedBaseRemovalDoesNotPropagate_ShouldTrigger()
+    {
+        // Base is not mapped: Derived1 and Derived2 map Price independently.
+        // Removing facets on Derived2 leaves Derived1 configured — only
+        // Derived2 reports.
+        var test = Usings + Mocks + @"
+        public DbSet<Derived1> First { get; set; }
+        public DbSet<Derived2> Second { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Derived1>().Property(d => d.Price).HasPrecision(18, 4);
+            var p = modelBuilder.Entity<Derived2>().Property(d => d.Price);
+            p.Metadata.SetPrecision(null);
+            p.Metadata.SetScale(null);
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Derived1 : Base
+    {
+    }
+
+    public class Derived2 : Base
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_GlobalColumnTypeConventionDefeatedByRemoval_ShouldTrigger()
+    {
+        // HaveColumnType supplies only the columntype facet; HasColumnType(null)
+        // removes it for Price, so the convention no longer covers it.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            configurationBuilder.Properties<decimal>().HaveColumnType(""decimal(18,4)"");
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasColumnType(null);
+        }
+    }
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_BulkMetadataRemovalClearsPropertyConfiguration_ShouldTrigger()
+    {
+        // The entity-wide iteration removes precision and scale from every
+        // property, including the one configured earlier via Property().
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+            foreach (var p in modelBuilder.Entity<Order>().Metadata.GetProperties())
+            {
+                p.SetPrecision(null);
+                p.SetScale(null);
+            }
+        }
+    }
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }

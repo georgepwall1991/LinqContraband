@@ -364,13 +364,19 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 if (scan.AmbiguousConfiguredNames.Contains(property.Name)) continue;
 
                 // Properties<decimal>() conventions cover decimal AND decimal? properties;
-                // Properties<decimal?>() covers only nullable decimals. A per-property
-                // SetPrecision(null)/SetScale(null) removes the convention's facets
-                // for that property, so the global suppression must yield.
-                var globalSuppressed = scan.GlobalDecimalConfigured ||
-                    (IsNullableDecimal(property.Type) && scan.GlobalNullableDecimalConfigured);
-                if (globalSuppressed &&
-                    !HasRemovedPrecisionAndScale(scan, entityType, current, property.Name))
+                // Properties<decimal?>() covers only nullable decimals. Per-property
+                // removals defeat the convention only when every facet it supplied
+                // is gone for that property; an opaque global configuration cannot
+                // be defeated.
+                var globalFacets = new HashSet<string>(scan.GlobalDecimalFacets,
+                    System.StringComparer.Ordinal);
+                if (IsNullableDecimal(property.Type))
+                    globalFacets.UnionWith(scan.GlobalNullableDecimalFacets);
+                var globalSuppressed = scan.GlobalDecimalOpaque || globalFacets.Count > 0;
+                if (globalSuppressed && !scan.GlobalDecimalOpaque &&
+                    !AreAllFacetsRemoved(scan, entityType, current, property.Name, globalFacets))
+                    continue;
+                if (globalSuppressed && scan.GlobalDecimalOpaque)
                     continue;
                 // Iterating one entity's metadata configures all of its decimals.
                 if (scan.ConfiguredEntityDecimals.Contains(entityType))
@@ -410,15 +416,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 var location = property.Locations.Length > 0 ? property.Locations[0] : null;
                 if (location == null || !location.IsInSource) continue;
 
-                var fluentRemoved = HasRemovedPrecisionAndScale(scan, entityType, current, property.Name) ||
-                    (scan.OwnedUsages.TryGetValue(entityType, out var removedUsages) &&
-                     removedUsages.Any(usage =>
-                         scan.RemovedFacets.Contains(
-                             GetOwnedPropertyKey(usage.Owner, usage.Navigation, property.Name) +
-                             "|precision") &&
-                         scan.RemovedFacets.Contains(
-                             GetOwnedPropertyKey(usage.Owner, usage.Navigation, property.Name) +
-                             "|scale")));
+                var fluentRemoved = HasRemovedPrecisionAndScale(scan, entityType, current, property.Name);
                 var properties = fluentRemoved
                     ? ImmutableDictionary<string, string?>.Empty.Add("FluentRemoval", "true")
                     : null;
@@ -641,12 +639,32 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         INamedTypeSymbol declaringType,
         string propertyName)
     {
+        return AreAllFacetsRemoved(scan, entityType, declaringType, propertyName,
+            new[] { "precision", "scale" });
+    }
+
+    private static bool AreAllFacetsRemoved(
+        ConfigurationScan scan,
+        INamedTypeSymbol entityType,
+        INamedTypeSymbol declaringType,
+        string propertyName,
+        IEnumerable<string> facets)
+    {
         var entityKey = GetPropertyKey(entityType, propertyName);
         var declaringKey = GetPropertyKey(declaringType, propertyName);
-        return (scan.RemovedFacets.Contains(entityKey + "|precision") ||
-                scan.RemovedFacets.Contains(declaringKey + "|precision")) &&
-               (scan.RemovedFacets.Contains(entityKey + "|scale") ||
-                scan.RemovedFacets.Contains(declaringKey + "|scale"));
+        var ownedKeys = scan.OwnedUsages.TryGetValue(entityType, out var usages)
+            ? usages.Select(u => GetOwnedPropertyKey(u.Owner, u.Navigation, propertyName))
+            : Enumerable.Empty<string>();
+        foreach (var facet in facets)
+        {
+            var removed = scan.RemovedFacets.Contains(entityKey + "|" + facet) ||
+                          scan.RemovedFacets.Contains(declaringKey + "|" + facet) ||
+                          ownedKeys.Any(k => scan.RemovedFacets.Contains(k + "|" + facet));
+            if (!removed)
+                return false;
+        }
+
+        return true;
     }
 
     private static bool IsConfiguredOrIgnored(ConfigurationScan scan, INamedTypeSymbol entityType, string propertyName)
@@ -855,7 +873,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         public Dictionary<INamedTypeSymbol, List<(INamedTypeSymbol Owner, string Navigation)>> OwnedUsages { get; } =
             new(SymbolEqualityComparer.Default);
 
-        public bool GlobalDecimalConfigured { get; set; }
+        // Facets a Properties<decimal>() convention supplies to every decimal
+        // column; a null-valued convention call removes them again.
+        public HashSet<string> GlobalDecimalFacets { get; } =
+            new(System.StringComparer.Ordinal);
+
+        // An unresolvable metadata iteration configures decimals globally, but
+        // its facets are unknown — property-level removals cannot defeat it.
+        public bool GlobalDecimalOpaque { get; set; }
 
         // Recursion stack for source helper methods and stored callback lambdas:
         // (symbol, entity context). A helper may be scanned once per context, so
@@ -864,7 +889,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         public HashSet<(ISymbol, INamedTypeSymbol?)> VisitingHelpers { get; } =
             new(HelperKeyComparer.Instance);
 
-        public bool GlobalNullableDecimalConfigured { get; set; }
+        public HashSet<string> GlobalNullableDecimalFacets { get; } =
+            new(System.StringComparer.Ordinal);
 
         // IEntityTypeConfiguration<T> implementations only apply when the context
         // explicitly applies them; track the proven applications.

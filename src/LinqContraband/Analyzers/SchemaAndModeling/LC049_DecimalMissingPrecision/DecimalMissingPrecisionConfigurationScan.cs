@@ -160,6 +160,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             {
                 continue;
             }
+            // ApplyConfiguration calls Entity<TEntity>() internally: the entity
+            // is (re)mapped even when an earlier Ignore<T>() removed it.
+            scan.IgnoredEntities.Remove(entityType);
+            scan.ExplicitEntities.Add(entityType);
+            scan.ModelEntities.Add(entityType);
+
 
             // Resolve the interface member implementation so explicit implementations
             // (void IEntityTypeConfiguration<T>.Configure(...)) are found too.
@@ -1089,13 +1095,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         var globalTarget = GetGlobalConventionTarget(invocation, locals, cancellationToken);
         if (globalTarget == GlobalConventionTarget.Decimal)
         {
-            scan.GlobalDecimalConfigured = true;
+            RecordGlobalFacets(scan.GlobalDecimalFacets, facets, removesConfiguration);
             return;
         }
 
         if (globalTarget == GlobalConventionTarget.NullableDecimal)
         {
-            scan.GlobalNullableDecimalConfigured = true;
+            RecordGlobalFacets(scan.GlobalNullableDecimalFacets, facets, removesConfiguration);
             return;
         }
 
@@ -1123,16 +1129,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             if (symbol == null)
                 return;
 
-            // A parameter bound to a convention-builder argument (Configure(
-            //     cb.Properties<decimal>())) resolves through ParameterEntities.
             if (locals.ParameterEntities != null &&
                 locals.ParameterEntities.TryGetValue(symbol, out var parameterContext) &&
                 parameterContext.ConventionTarget != GlobalConventionTarget.None)
             {
                 if (parameterContext.ConventionTarget == GlobalConventionTarget.Decimal)
-                    scan.GlobalDecimalConfigured = true;
+                    RecordGlobalFacets(scan.GlobalDecimalFacets, facets, removesConfiguration);
                 else if (parameterContext.ConventionTarget == GlobalConventionTarget.NullableDecimal)
-                    scan.GlobalNullableDecimalConfigured = true;
+                    RecordGlobalFacets(scan.GlobalNullableDecimalFacets, facets, removesConfiguration);
                 return;
             }
 
@@ -1141,9 +1145,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             {
                 case LocalKind.Convention:
                     if (resolution.ConventionTarget == GlobalConventionTarget.Decimal)
-                        scan.GlobalDecimalConfigured = true;
+                        RecordGlobalFacets(scan.GlobalDecimalFacets, facets, removesConfiguration);
                     else if (resolution.ConventionTarget == GlobalConventionTarget.NullableDecimal)
-                        scan.GlobalNullableDecimalConfigured = true;
+                        RecordGlobalFacets(scan.GlobalNullableDecimalFacets, facets, removesConfiguration);
                     return;
                 case LocalKind.Property:
                     if (resolution.PropertyName == null)
@@ -1247,13 +1251,23 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         else if (context.EntityType != null)
         {
             // EF shares one mapped property across a mapped hierarchy: a removal
-            // recorded on Derived clears the same column configured via Base.
+            // recorded on Derived clears the same column configured via Base —
+            // but only when the declaring base is itself mapped. Properties
+            // inherited from an unmapped CLR base are mapped independently.
             var declaredOn = FindPropertyDeclaringType(context.EntityType, propertyName);
-            foreach (var candidate in scan.ModelEntities)
+            if (declaredOn == null)
+                return;
+
+            var shared = IsTypeInModel(scan, declaredOn, scan.ModelEntities);
+            foreach (var candidate in scan.ModelEntities.Concat(
+                         new[] { context.EntityType }))
             {
+                if (!shared &&
+                    !SymbolEqualityComparer.Default.Equals(candidate, context.EntityType))
+                    continue;
+
                 var candidateDeclares = FindPropertyDeclaringType(candidate, propertyName);
-                if (candidateDeclares == null || declaredOn == null ||
-                    !SymbolEqualityComparer.Default.Equals(candidateDeclares, declaredOn))
+                if (!SymbolEqualityComparer.Default.Equals(candidateDeclares, declaredOn))
                     continue;
 
                 var key = GetPropertyKey(candidate, propertyName);
@@ -1300,6 +1314,23 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     }
 
     /// <summary>
+    /// A convention-level setter (Properties&lt;decimal&gt;().HavePrecision(...))
+    /// supplies its facets to every matching property; a null-valued call
+    /// removes them again.
+    /// </summary>
+    private static void RecordGlobalFacets(
+        HashSet<string> globalFacets, string[] facets, bool removesConfiguration)
+    {
+        foreach (var facet in facets)
+        {
+            if (removesConfiguration)
+                globalFacets.Remove(facet);
+            else
+                globalFacets.Add(facet);
+        }
+    }
+
+    /// <summary>
     /// A metadata setter whose receiver is a loop variable or alias over entity or
     /// property metadata. Iterating modelBuilder.Model.GetEntityTypes() covers the
     /// whole model; iterating one entity's metadata covers that entity; a
@@ -1316,7 +1347,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (invocation.Expression is not MemberAccessExpressionSyntax access)
         {
             if (!removesConfiguration)
-                scan.GlobalDecimalConfigured = true;
+                scan.GlobalDecimalOpaque = true;
             return;
         }
 
@@ -1366,17 +1397,18 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             break;
         }
-
         if (write == null)
         {
             if (!removesConfiguration)
-                scan.GlobalDecimalConfigured = true;
+                scan.GlobalDecimalOpaque = true;
             return;
         }
 
         // Iterating one entity's metadata scopes the configuration to it; the
-        // entity may be provenance-resolved through a builder local.
-        var entityCall = FindCallInReceiverChain(entityWrite ?? write, "Entity");
+        // entity may be provenance-resolved through a builder local. Entity()
+        // and Model.FindEntityType() both name the entity.
+        var entityCall = FindCallInReceiverChain(entityWrite ?? write, "Entity") ??
+                         FindCallInReceiverChain(entityWrite ?? write, "FindEntityType");
         if (entityCall != null)
         {
             var target = ResolveEntityTypeArgument(entityCall, locals.CompilationModel,
@@ -1406,6 +1438,23 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     if (!scan.ConfiguredEntityFacets.Any(f =>
                             f.StartsWith(entityPrefix, StringComparison.Ordinal)))
                         scan.ConfiguredEntityDecimals.Remove(target.Type);
+
+                    // The iteration removes the facet from every property of the
+                    // entity, including ones configured earlier via Property().
+                    var affected = scan.ConfiguredProperties
+                        .Where(k => k.StartsWith(entityPrefix, StringComparison.Ordinal))
+                        .ToList();
+                    foreach (var key in affected)
+                    {
+                        foreach (var facet in facets)
+                        {
+                            scan.ConfiguredFacets.Remove(key + "|" + facet);
+                            scan.RemovedFacets.Add(key + "|" + facet);
+                        }
+
+                        if (!HasAnyConfiguredFacet(scan, key))
+                            scan.ConfiguredProperties.Remove(key);
+                    }
                 }
                 else
                 {
@@ -1418,7 +1467,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         }
 
         if (!removesConfiguration)
-            scan.GlobalDecimalConfigured = true;
+            scan.GlobalDecimalOpaque = true;
     }
 
     /// <summary>
