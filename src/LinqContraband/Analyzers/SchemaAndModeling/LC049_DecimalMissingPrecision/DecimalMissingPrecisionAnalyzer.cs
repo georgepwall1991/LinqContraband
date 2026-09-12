@@ -341,6 +341,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         if (isDbSetEntity && HasNotMappedAttribute(entityType) &&
             !scan.ExplicitEntities.Contains(entityType)) return;
         var seen = new HashSet<string>(System.StringComparer.Ordinal);
+        // Once the walk crosses a detached boundary (HasBaseType(null)), types
+        // above it share no columns with this entity.
+        var detached = scan.DetachedEntities.Contains(entityType);
 
         var current = entityType;
         while (current != null && current.SpecialType != SpecialType.System_Object)
@@ -410,7 +413,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 {
                     // HasBaseType(null) detaches the entity from its CLR base:
                     // the base's mapped properties are not shared with it.
-                    var detached = scan.DetachedEntities.Contains(entityType);
 
                     // EF accepts configuration on either the concrete entity or the mapped
                     // base type that declares the property (Entity<Base>().Property(b => b.Price)).
@@ -451,6 +453,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 context.ReportDiagnostic(Diagnostic.Create(Rule, location, properties,
                     property.Name, entityType.Name));
             }
+
+            // A detached intermediate base (Middle.HasBaseType(null)) ends the
+            // EF hierarchy above it: types higher than the detached type share
+            // no columns with this entity. The detached type's own members still
+            // map, so the walk continues — only sharing stops.
+            if (scan.DetachedEntities.Contains(current))
+                detached = true;
 
             current = current.BaseType;
         }

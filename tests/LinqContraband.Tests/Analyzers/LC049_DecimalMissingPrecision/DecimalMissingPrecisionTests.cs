@@ -7121,6 +7121,137 @@ namespace TestNamespace
     }
 
     [Fact]
+    public async Task TestCrime_CapturedLocalFunctionWrite_ShouldTrigger()
+    {
+        // SelectTax() reassigns the captured local at its call site: the later
+        // HasPrecision lands on Tax, not Price.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price);
+            SelectTax();
+            p.HasPrecision(18, 4);
+
+            void SelectTax()
+            {
+                p = modelBuilder.Entity<Order>().Property(o => o.Tax);
+            }
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+        public decimal Tax { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_RemappedEntityReappliesAttributeConfiguration_ShouldNotTrigger()
+    {
+        // Ignore<Order>() then Entity<Order>() recreates the entity; EF re-runs
+        // its [EntityTypeConfiguration].
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Ignore<Order>();
+            modelBuilder.Entity<Order>();
+        }
+    }
+
+    [EntityTypeConfiguration(typeof(OrderConfiguration))]
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_DetachedIntermediateStopsSharing_ShouldTrigger()
+    {
+        // Middle is detached: Base.Price's configuration does not reach
+        // Derived through it.
+        var test = Usings + Mocks + @"
+        public DbSet<Base> Bases { get; set; }
+        public DbSet<Derived> Deriveds { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Middle>().HasBaseType(null);
+            modelBuilder.Entity<Base>().Property(b => b.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Middle : Base
+    {
+    }
+
+    public class Derived : Middle
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ReattachedEntitySharesBaseConfiguration_ShouldNotTrigger()
+    {
+        // HasBaseType<Base>() after HasBaseType(null) restores the shared
+        // mapping; Base.Price's configuration covers Derived.
+        var test = Usings + Mocks + @"
+        public DbSet<Base> Bases { get; set; }
+        public DbSet<Derived> Deriveds { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Derived>().HasBaseType(null);
+            modelBuilder.Entity<Derived>().HasBaseType(typeof(Base));
+            modelBuilder.Entity<Base>().Property(b => b.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Derived : Base
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
     public async Task TestCrime_FilteredSequenceAliasKeepsFilter_ShouldTrigger()
     {
         // var properties = ...GetProperties().Where(p => p.Name == "Price") keeps

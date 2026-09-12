@@ -343,6 +343,32 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                             scan.IgnoredEntities.Remove(mapped.Type);
                             scan.ExplicitEntities.Add(mapped.Type);
                             scan.ModelEntities.Add(mapped.Type);
+
+                            // Recreating the entity re-runs its
+                            // [EntityTypeConfiguration] at this call.
+                            foreach (var attribute in mapped.Type.GetAttributes())
+                            {
+                                var attributeClass = attribute.AttributeClass;
+                                if (attributeClass?.Name != "EntityTypeConfigurationAttribute" ||
+                                    attributeClass.ContainingNamespace?.ToString() !=
+                                    "Microsoft.EntityFrameworkCore")
+                                    continue;
+
+                                INamedTypeSymbol? configType = null;
+                                if (attribute.ConstructorArguments.Length == 1 &&
+                                    attribute.ConstructorArguments[0].Value
+                                        is INamedTypeSymbol ctorConfig)
+                                    configType = ctorConfig;
+                                else if (attributeClass.IsGenericType &&
+                                         attributeClass.TypeArguments.Length >= 1 &&
+                                         attributeClass.TypeArguments[0]
+                                             is INamedTypeSymbol genericConfig)
+                                    configType = genericConfig;
+
+                                if (configType != null)
+                                    ApplyConfigurationAtCallSite(configType, mapped.Type,
+                                        compilationModel, scan, cancellationToken);
+                            }
                         }
                     }
 
@@ -383,30 +409,33 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
                 case "HasBaseType":
                     // Entity<Derived>().HasBaseType(null) detaches the entity
-                    // from its CLR base in the EF model.
-                    if (invocation.ArgumentList.Arguments.Count == 1 &&
-                        semanticModel.GetConstantValue(
-                            invocation.ArgumentList.Arguments[0].Expression, cancellationToken)
-                            is { HasValue: true, Value: null })
+                    // from its CLR base; a non-null call reattaches it.
+                    var entityCall = FindCallInReceiverChain(invocation, "Entity");
+                    INamedTypeSymbol? baseTarget = null;
+                    if (entityCall != null)
                     {
-                        var entityCall = FindCallInReceiverChain(invocation, "Entity");
-                        if (entityCall != null &&
-                            ResolveEntityTypeArgument(entityCall, compilationModel,
-                                semanticModel, cancellationToken, locals) is { Type: { } detached })
-                        {
-                            scan.DetachedEntities.Add(detached);
-                        }
-                        else if (entityCall == null &&
-                                 ExtractRootIdentifier(invocation) is { } rootIdentifier &&
-                                 semanticModel.GetSymbolInfo(rootIdentifier, cancellationToken)
-                                     .Symbol is ILocalSymbol builderLocal &&
-                                 locals.ResolveLocal(builderLocal, invocation.SpanStart)
-                                     is { Kind: LocalKind.Entity, EntityType: { } detachedLocal })
-                        {
-                            // var d = modelBuilder.Entity<Derived>();
-                            // d.HasBaseType(null) — the local carries the entity.
-                            scan.DetachedEntities.Add(detachedLocal);
-                        }
+                        baseTarget = ResolveEntityTypeArgument(entityCall, compilationModel,
+                            semanticModel, cancellationToken, locals).Type;
+                    }
+                    else if (ExtractRootIdentifier(invocation) is { } rootIdentifier &&
+                             semanticModel.GetSymbolInfo(rootIdentifier, cancellationToken)
+                                 .Symbol is ILocalSymbol builderLocal &&
+                             locals.ResolveLocal(builderLocal, invocation.SpanStart)
+                                 is { Kind: LocalKind.Entity, EntityType: { } localEntity })
+                    {
+                        baseTarget = localEntity;
+                    }
+
+                    if (baseTarget != null)
+                    {
+                        var isNull = invocation.ArgumentList.Arguments.Count == 1 &&
+                            semanticModel.GetConstantValue(
+                                invocation.ArgumentList.Arguments[0].Expression, cancellationToken)
+                                is { HasValue: true, Value: null };
+                        if (isNull)
+                            scan.DetachedEntities.Add(baseTarget);
+                        else
+                            scan.DetachedEntities.Remove(baseTarget);
                     }
 
                     break;
@@ -2840,9 +2869,34 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 if (!IsExecuted(assignment))
                     continue;
 
-                if (assignment.Left is IdentifierNameSyntax identifier &&
-                    SemanticModel.GetSymbolInfo(identifier, cancellationToken).Symbol is { } symbol)
-                    _assignments.Add((symbol, assignment.Right.SpanStart, assignment.Right));
+                if (assignment.Left is not IdentifierNameSyntax identifier ||
+                    SemanticModel.GetSymbolInfo(identifier, cancellationToken).Symbol
+                        is not { } symbol)
+                    continue;
+
+                // A local function's writes execute at its call sites, not at the
+                // declaration: SelectTax() reassigning a captured local reaches
+                // uses after the invocation.
+                var localFunction = assignment.Ancestors()
+                    .OfType<LocalFunctionStatementSyntax>().FirstOrDefault();
+                if (localFunction != null &&
+                    SemanticModel.GetDeclaredSymbol(localFunction, cancellationToken)
+                        is { } functionSymbol)
+                {
+                    var callSites = _scope.DescendantNodes()
+                        .OfType<InvocationExpressionSyntax>()
+                        .Where(call => SymbolEqualityComparer.Default.Equals(
+                            SemanticModel.GetSymbolInfo(call, cancellationToken).Symbol,
+                            functionSymbol))
+                        .Select(call => call.SpanStart)
+                        .ToList();
+                    foreach (var callSite in callSites)
+                        _assignments.Add((symbol, callSite, assignment.Right));
+
+                    continue;
+                }
+
+                _assignments.Add((symbol, assignment.Right.SpanStart, assignment.Right));
             }
         }
 
