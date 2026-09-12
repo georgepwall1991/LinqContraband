@@ -219,3 +219,6 @@ indent_size = 2
 
 # LC048: Lost Update Risk - Tracked read-modify-write can overwrite a concurrent change
 # dotnet_diagnostic.LC048.severity = warning
+
+# LC049: Decimal Missing Precision - Decimal property relies on implicit decimal(18,2) mapping
+# dotnet_diagnostic.LC049.severity = warning

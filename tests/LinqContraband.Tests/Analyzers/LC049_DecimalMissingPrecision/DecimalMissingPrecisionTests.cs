@@ -1,0 +1,737 @@
+using VerifyCS = Microsoft.CodeAnalysis.CSharp.Testing.XUnit.AnalyzerVerifier<
+    LinqContraband.Analyzers.LC049_DecimalMissingPrecision.DecimalMissingPrecisionAnalyzer>;
+
+namespace LinqContraband.Tests.Analyzers.LC049_DecimalMissingPrecision;
+
+public class DecimalMissingPrecisionTests
+{
+    private const string Usings = @"
+using System;
+using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
+using TestNamespace;
+";
+
+    private const string Mocks = @"
+namespace System.ComponentModel.DataAnnotations
+{
+    public class KeyAttribute : Attribute {}
+}
+namespace System.ComponentModel.DataAnnotations.Schema
+{
+    public class ColumnAttribute : Attribute
+    {
+        public ColumnAttribute() {}
+        public ColumnAttribute(string name) {}
+        public string TypeName { get; set; }
+    }
+    public class NotMappedAttribute : Attribute {}
+}
+namespace Microsoft.EntityFrameworkCore
+{
+    public class PrecisionAttribute : Attribute
+    {
+        public PrecisionAttribute(int precision, int scale) {}
+    }
+    public class OwnedAttribute : Attribute {}
+    public class DbContext : IDisposable
+    {
+        public void Dispose() {}
+        protected virtual void OnModelCreating(ModelBuilder modelBuilder) {}
+        protected virtual void ConfigureConventions(ModelConfigurationBuilder configurationBuilder) {}
+    }
+    public class DbSet<T> where T : class {}
+
+    public interface IEntityTypeConfiguration<T> where T : class
+    {
+        void Configure(EntityTypeBuilder<T> builder);
+    }
+
+    public class ModelBuilder
+    {
+        public EntityTypeBuilder<T> Entity<T>() where T : class => new EntityTypeBuilder<T>();
+        public EntityTypeBuilder Entity(string name) => new EntityTypeBuilder();
+        public PropertiesConfigurationBuilder<T> Properties<T>() => new PropertiesConfigurationBuilder<T>();
+    }
+
+    public class ModelConfigurationBuilder
+    {
+        public PropertiesConfigurationBuilder<T> Properties<T>() => new PropertiesConfigurationBuilder<T>();
+    }
+
+    public class PropertiesConfigurationBuilder<T>
+    {
+        public PropertiesConfigurationBuilder<T> HavePrecision(int precision, int scale) => this;
+        public PropertiesConfigurationBuilder<T> HaveColumnType(string typeName) => this;
+    }
+
+    public class EntityTypeBuilder
+    {
+        public PropertyBuilder Property(string name) => new PropertyBuilder();
+        public EntityTypeBuilder Ignore(string name) => this;
+    }
+
+    public class EntityTypeBuilder<T> : EntityTypeBuilder where T : class
+    {
+        public PropertyBuilder Property<TProperty>(System.Linq.Expressions.Expression<Func<T, TProperty>> expression) => new PropertyBuilder();
+        public EntityTypeBuilder<T> Ignore(System.Linq.Expressions.Expression<Func<T, object>> expression) => this;
+        public EntityTypeBuilder<T> OwnsOne<TOwned>(System.Linq.Expressions.Expression<Func<T, TOwned>> navigation) => this;
+        public EntityTypeBuilder<T> OwnsOne<TOwned>(System.Linq.Expressions.Expression<Func<T, TOwned>> navigation, Action<OwnedNavigationBuilder<TOwned>> buildAction) => this;
+    }
+
+    public class OwnedNavigationBuilder<TOwned>
+    {
+        public PropertyBuilder Property<TProperty>(System.Linq.Expressions.Expression<Func<TOwned, TProperty>> expression) => new PropertyBuilder();
+        public OwnedNavigationBuilder<TNew> OwnsOne<TNew>(System.Linq.Expressions.Expression<Func<TOwned, TNew>> navigation, Action<OwnedNavigationBuilder<TNew>> buildAction) => new OwnedNavigationBuilder<TNew>();
+    }
+
+    public class PropertyBuilder
+    {
+        public PropertyBuilder HasPrecision(int precision, int scale) => this;
+        public PropertyBuilder HasColumnType(string typeName) => this;
+        public PropertyBuilder HasConversion<TConversion>() => this;
+        public PropertyBuilder HasMaxLength(int maxLength) => this;
+    }
+}
+
+namespace TestNamespace
+{
+    public class MyDbContext : Microsoft.EntityFrameworkCore.DbContext
+    {";
+
+    private const string MockEnd = @"
+    }
+}";
+
+    [Fact]
+    public async Task TestCrime_DecimalPropertyNoConfig_ShouldTriggerLC049()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_NullableDecimal_ShouldTriggerLC049()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal? {|LC049:Discount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_MultipleDecimals_ShouldTriggerForEach()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+        public decimal {|LC049:Tax|} { get; set; }
+        public string Name { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_PrecisionAttribute_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        [Precision(18, 4)]
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ColumnTypeName_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        [Column(TypeName = ""decimal(18,4)"")]
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_ColumnWithoutTypeName_ShouldTriggerLC049()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        [Column(""price"")]
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_NotMapped_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        [NotMapped]
+        public decimal Computed { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_FluentHasPrecision_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_FluentHasColumnType_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasColumnType(""money"");
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_FluentHasConversion_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasConversion<double>();
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_FluentIgnore_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Ignore(o => o.Computed);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Computed { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_StringBasedConfiguration_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity(""TestNamespace.Order"").Property(""Price"").HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_EntityTypeConfiguration_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_EntityTypeConfigurationIgnore_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Computed { get; set; }
+    }
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Ignore(o => o.Computed);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_BuilderLocal_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var order = modelBuilder.Entity<Order>();
+            order.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ReassignedBuilderLocal_StaysQuiet()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Other> Others { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            EntityTypeBuilder order = modelBuilder.Entity<Order>();
+            order = modelBuilder.Entity<Other>();
+            order.Property(""Price"").HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Other
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_GlobalPropertiesConfiguration_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Properties<decimal>().HavePrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ConfigureConventions_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            configurationBuilder.Properties<decimal>().HavePrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_OwnedTypeDecimal_ShouldTriggerLC049()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Address);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Address Address { get; set; }
+    }
+
+    public class Address
+    {
+        public string Street { get; set; }
+        public decimal {|LC049:DeliveryFee|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_OwnedTypeConfigured_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Address,
+                b => b.Property(a => a.DeliveryFee).HasPrecision(18, 4));
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Address Address { get; set; }
+    }
+
+    public class Address
+    {
+        public string Street { get; set; }
+        public decimal DeliveryFee { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_OwnedAttributeDecimal_ShouldTriggerLC049()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    [Owned]
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+        public string Currency { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_DecimalOnNonEntity_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+    }
+
+    public class NotAnEntity
+    {
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_NoDbContext_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_GetOnlyDecimal_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Total { get; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_StaticDecimal_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public static decimal Rate { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_DoubleProperty_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public double Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_PrecisionOnOtherEntity_StillTriggers()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Other> Others { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Other>().Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Other
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_DecimalPrimaryKey_ShouldTriggerLC049()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        [Key]
+        public decimal {|LC049:Id|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_NestedOwnsOne_StaysQuiet()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.A,
+                a => a.OwnsOne(x => x.B, b => b.Property(p => p.Price).HasPrecision(18, 4)));
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public A A { get; set; }
+    }
+
+    public class A
+    {
+        public B B { get; set; }
+    }
+
+    public class B
+    {
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+}

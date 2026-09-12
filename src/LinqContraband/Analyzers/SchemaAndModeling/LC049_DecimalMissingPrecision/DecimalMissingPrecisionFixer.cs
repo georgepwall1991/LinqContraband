@@ -1,0 +1,119 @@
+using System.Collections.Immutable;
+using System.Composition;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using LinqContraband.Extensions;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CodeActions;
+using Microsoft.CodeAnalysis.CodeFixes;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Editing;
+
+namespace LinqContraband.Analyzers.LC049_DecimalMissingPrecision;
+
+/// <summary>
+/// Provides code fixes for LC049. Adds [Precision(18, 2)] — EF Core's implicit default —
+/// so the mapping becomes explicit without changing the generated column type.
+/// </summary>
+[ExportCodeFixProvider(LanguageNames.CSharp, Name = nameof(DecimalMissingPrecisionFixer))]
+[Shared]
+public sealed class DecimalMissingPrecisionFixer : CodeFixProvider
+{
+    public sealed override ImmutableArray<string> FixableDiagnosticIds =>
+        ImmutableArray.Create(DecimalMissingPrecisionAnalyzer.DiagnosticId);
+
+    public sealed override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+
+    public sealed override async Task RegisterCodeFixesAsync(CodeFixContext context)
+    {
+        var root = await context.Document.GetSyntaxRootAsync(context.CancellationToken).ConfigureAwait(false);
+        if (root is null) return;
+
+        var diagnostic = context.Diagnostics.First();
+        var token = root.FindToken(diagnostic.Location.SourceSpan.Start);
+        if (token.Parent is null) return;
+
+        var propertyDecl = token.Parent.AncestorsAndSelf().OfType<PropertyDeclarationSyntax>().FirstOrDefault();
+        if (propertyDecl == null) return;
+
+        context.RegisterCodeFix(
+            CodeAction.Create(
+                "Add [Precision(18, 2)] attribute",
+                c => ApplyFixAsync(context.Document, propertyDecl, c),
+                "AddPrecisionAttribute"),
+            diagnostic);
+    }
+
+    private static async Task<Document> ApplyFixAsync(
+        Document document,
+        PropertyDeclarationSyntax propertyDecl,
+        CancellationToken cancellationToken)
+    {
+        var editor = await DocumentEditor.CreateAsync(document, cancellationToken).ConfigureAwait(false);
+
+        var indent = GetIndentationTrivia(propertyDecl);
+        var attributeList = BuildPrecisionAttributeList();
+
+        PropertyDeclarationSyntax newProperty;
+        if (propertyDecl.AttributeLists.Count == 0)
+        {
+            // No attributes yet: the new list inherits the property's leading trivia
+            // (doc comments stay above the attribute) and the property keeps its indent.
+            newProperty = propertyDecl
+                .WithLeadingTrivia(indent)
+                .AddAttributeLists(attributeList
+                    .WithLeadingTrivia(propertyDecl.GetLeadingTrivia())
+                    .WithTrailingTrivia(NewLineWithIndent(indent)));
+        }
+        else
+        {
+            // Existing attributes: append after them on their own line; the property's
+            // declaration token already carries the newline + indent before it.
+            newProperty = propertyDecl.AddAttributeLists(
+                attributeList.WithLeadingTrivia(NewLineWithIndent(indent)));
+        }
+
+        editor.ReplaceNode(propertyDecl, newProperty);
+        editor.EnsureUsing("Microsoft.EntityFrameworkCore");
+
+        return editor.GetChangedDocument();
+    }
+
+    private static AttributeListSyntax BuildPrecisionAttributeList()
+    {
+        return SyntaxFactory.AttributeList(
+            SyntaxFactory.SingletonSeparatedList(
+                SyntaxFactory.Attribute(SyntaxFactory.IdentifierName("Precision"))
+                    .WithArgumentList(SyntaxFactory.AttributeArgumentList(
+                        SyntaxFactory.SeparatedList(new[]
+                        {
+                            SyntaxFactory.AttributeArgument(
+                                SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,
+                                    SyntaxFactory.Literal(18))),
+                            SyntaxFactory.AttributeArgument(
+                                SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,
+                                    SyntaxFactory.Literal(2)))
+                        })))));
+    }
+
+    private static SyntaxTriviaList NewLineWithIndent(SyntaxTriviaList indent)
+    {
+        return SyntaxFactory.TriviaList(SyntaxFactory.ElasticCarriageReturnLineFeed).AddRange(indent);
+    }
+
+    private static SyntaxTriviaList GetIndentationTrivia(PropertyDeclarationSyntax property)
+    {
+        var leading = property.GetLeadingTrivia();
+        for (var i = leading.Count - 1; i >= 0; i--)
+        {
+            if (leading[i].IsKind(SyntaxKind.WhitespaceTrivia))
+                return SyntaxFactory.TriviaList(leading[i]);
+            if (leading[i].IsKind(SyntaxKind.EndOfLineTrivia))
+                break;
+        }
+
+        return SyntaxFactory.TriviaList();
+    }
+}

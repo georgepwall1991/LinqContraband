@@ -119,7 +119,7 @@ Product-flow diagrams from real sample diagnostics and shipped LC message format
 
 ## Rule Details
 
-> **48 rules** covering performance, correctness, and design pitfalls in Entity Framework Core queries.
+> **49 rules** covering performance, correctness, and design pitfalls in Entity Framework Core queries.
 
 ## 🗺️ Rule Neighborhoods
 
@@ -133,7 +133,7 @@ The repository keeps the familiar `LC001`-style rule numbering, but the rules no
 | Execution & Async | LC007, LC008, LC026, LC036, LC043, LC046 |
 | Change Tracking & Context Lifetime | LC009, LC010, LC013, LC025, LC030, LC039, LC040, LC044, LC048 |
 | Bulk Operations & Set-Based Writes | LC012, LC032, LC035, LC047 |
-| Schema & Modeling | LC011, LC027 |
+| Schema & Modeling | LC011, LC027, LC049 |
 | Raw SQL & Security | LC018, LC021, LC034, LC037 |
 
 For a human-readable guide to the rule groups, see the
@@ -2004,6 +2004,45 @@ await db.Orders
 
 See the
 [full LC048 specification](https://github.com/georgepwall1991/LinqContraband/blob/master/docs/LC048_LostUpdateRisk.md).
+
+### LC049: Decimal Missing Precision
+
+A `decimal` entity property with no explicit precision maps to `decimal(18,2)` by default. Values with more
+than two fractional digits are silently truncated on save — `19.999m` persists as `20.00` with no exception.
+
+**❌ The Crime:**
+
+```csharp
+public sealed class Order
+{
+    public int Id { get; set; }
+    public decimal Price { get; set; } // LC049
+}
+```
+
+**✅ The Fix:**
+Declare precision explicitly. The code fix adds `[Precision(18, 2)]` — EF Core's implicit default — so the
+mapping becomes intentional without changing the column type or requiring a migration:
+
+```csharp
+public sealed class Order
+{
+    public int Id { get; set; }
+
+    [Precision(18, 4)]
+    public decimal Price { get; set; }
+}
+```
+
+**🛡️ Reliability Notes:**
+- LC049 covers `decimal`/`decimal?` on `DbSet` entities and owned types (`OwnsOne`/`OwnsMany`, `[Owned]`).
+- `[Precision]`, `[Column(TypeName)]`, `[NotMapped]`, `HasPrecision`, `HasColumnType`, `HasConversion`,
+  `Ignore`, `Properties<decimal>().HavePrecision(...)`, and `ConfigureConventions` all suppress it.
+- String-based configuration, `nameof` references, and single-assignment builder locals are recognized.
+- Nested owned-type chains deeper than one level stay conservative.
+
+See the
+[full LC049 specification](https://github.com/georgepwall1991/LinqContraband/blob/master/docs/LC049_DecimalMissingPrecision.md).
 
 ---
 

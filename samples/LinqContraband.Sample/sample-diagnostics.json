@@ -103,7 +103,8 @@
         "Samples/LC011_EntityMissingPrimaryKey/EntityMissingPrimaryKeySample.cs"
       ],
       "ruleIds": [
-        "LC011"
+        "LC011",
+        "LC049"
       ]
     },
     {
@@ -473,6 +474,15 @@
       ],
       "ruleIds": [
         "LC048"
+      ]
+    },
+    {
+      "diagnosticPath": "Samples/LC049_DecimalMissingPrecision/DecimalMissingPrecisionSample.cs",
+      "samplePaths": [
+        "Samples/LC049_DecimalMissingPrecision/DecimalMissingPrecisionSample.cs"
+      ],
+      "ruleIds": [
+        "LC049"
       ]
     }
   ]

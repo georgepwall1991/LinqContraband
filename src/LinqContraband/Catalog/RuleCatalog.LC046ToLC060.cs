@@ -52,6 +52,21 @@ public static partial class RuleCatalog
                 analyzerSourcePath: "src/LinqContraband/Analyzers/ChangeTrackingAndContextLifetime/LC048_LostUpdateRisk",
                 hasCodeFix: false,
                 noCodeFixRationale: "No safe automated rewrite: concurrency tokens, atomic updates, and explicit transactions have different schema, retry, transaction, and behavioral semantics."
+            ),
+            new RuleCatalogEntry(
+                id: "LC049",
+                slug: "LC049_DecimalMissingPrecision",
+                title: "Decimal property relies on implicit EF Core precision",
+                category: "Reliability",
+                domain: "Schema & Modeling",
+                severity: DiagnosticSeverity.Warning,
+                analyzerTypeName: "DecimalMissingPrecisionAnalyzer",
+                fixerTypeName: "DecimalMissingPrecisionFixer",
+                documentationPath: "docs/LC049_DecimalMissingPrecision.md",
+                samplePath: "samples/LinqContraband.Sample/Samples/LC049_DecimalMissingPrecision/DecimalMissingPrecisionSample.cs",
+                analyzerSourcePath: "src/LinqContraband/Analyzers/SchemaAndModeling/LC049_DecimalMissingPrecision",
+                hasCodeFix: true,
+                noCodeFixRationale: null
             )
         );
     }
