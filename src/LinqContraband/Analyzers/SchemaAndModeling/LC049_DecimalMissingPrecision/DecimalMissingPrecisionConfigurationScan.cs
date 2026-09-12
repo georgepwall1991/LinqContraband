@@ -42,7 +42,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var syntax = syntaxRef.GetSyntax(cancellationToken);
-                    ProcessConfigurationSyntax(syntax, compilationModel, null, scan, cancellationToken);
+                    ProcessConfigurationSyntax(syntax, compilationModel, null, scan,
+                        cancellationToken, dispatchType: dbContextType);
 
                     if (CallsBaseConfiguration(syntax, methodName))
                         callsBase = true;
@@ -77,17 +78,18 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         // Directly applied configurations are scanned as their constructed symbols so
         // generic definitions like PriceConfig<Order> bind T to the real entity.
         // A work queue (not foreach) because scanning a Configure body can discover
-        // further ApplyConfiguration calls and grow AppliedConfigTypes.
-        var scanned = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-        var queue = new Queue<INamedTypeSymbol>(scan.AppliedConfigTypes);
+        var scanned = new HashSet<(INamedTypeSymbol, INamedTypeSymbol?)>();
+        var queue = new Queue<(INamedTypeSymbol Config, INamedTypeSymbol? Entity)>(
+            scan.AppliedConfigTypes);
         while (queue.Count > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var applied = queue.Dequeue();
-            if (!scanned.Add(applied))
+            var (applied, entityFilter) = queue.Dequeue();
+            if (!scanned.Add((applied, entityFilter)))
                 continue;
 
-            ScanConfigurationType(applied, configInterface, compilationModel, scan, cancellationToken);
+            ScanConfigurationType(applied, configInterface, compilationModel, scan,
+                cancellationToken, entityFilter);
 
             foreach (var discovered in scan.AppliedConfigTypes)
             {
@@ -100,7 +102,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (scanned.Contains(type))
+            if (scanned.Contains((type, (INamedTypeSymbol?)null)))
                 continue;
 
             // EF only applies a configuration class when the context asks for it:
@@ -117,7 +119,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             if (!scan.AppliesAllConfigurations && !IsInstantiableConfiguration(type))
                 continue;
 
-            ScanConfigurationType(type, configInterface, compilationModel, scan, cancellationToken);
+            ScanConfigurationType(type, configInterface, compilationModel, scan, cancellationToken,
+                entityFilter: null);
         }
     }
 
@@ -143,7 +146,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         INamedTypeSymbol configInterface,
         CompilationModel compilationModel,
         ConfigurationScan scan,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        INamedTypeSymbol? entityFilter = null)
     {
         foreach (var iface in type.AllInterfaces)
         {
@@ -152,6 +156,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             if (!SymbolEqualityComparer.Default.Equals(iface.OriginalDefinition, configInterface) ||
                 iface.TypeArguments.Length == 0 ||
                 iface.TypeArguments[0] is not INamedTypeSymbol entityType)
+            {
+                continue;
+            }
+
+            // ApplyConfiguration<TEntity>(config) executes only the selected
+            // interface; a multi-entity configuration's other implementations
+            // do not run.
+            if (entityFilter != null &&
+                !SymbolEqualityComparer.Default.Equals(entityType, entityFilter))
             {
                 continue;
             }
@@ -223,12 +236,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         PropertyContext? defaultContext,
         ConfigurationScan scan,
         CancellationToken cancellationToken,
-        IReadOnlyDictionary<ISymbol, EntityTarget>? parameterEntities = null,
-        HashSet<ISymbol>? unrootedParameters = null)
+        IReadOnlyDictionary<ISymbol, PropertyContext>? parameterEntities = null,
+        HashSet<ISymbol>? unrootedParameters = null,
+        INamedTypeSymbol? dispatchType = null)
     {
         var semanticModel = compilationModel.Compilation.GetSemanticModel(syntax.SyntaxTree);
         var locals = new BuilderLocals(syntax, compilationModel, defaultContext, scan,
-            semanticModel, cancellationToken, parameterEntities, unrootedParameters);
+            semanticModel, cancellationToken, parameterEntities, unrootedParameters,
+            dispatchType);
 
         foreach (var invocation in syntax.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
@@ -320,6 +335,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         // itself is metadata-only.
         FollowCallbackArguments(invocation, locals, compilationModel, scan,
             semanticModel, cancellationToken);
+
         var resolved = semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol
             as IMethodSymbol;
         var method = resolved?.ReducedFrom ?? resolved;
@@ -331,6 +347,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return;
         }
 
+        // A virtual helper on the scanned type dispatches to the most derived
+        // override: a concrete context inheriting OnModelCreating runs its own
+        // ConfigureX override, not the base declaration GetSymbolInfo returns.
+        if (!method.IsStatic &&
+            method.ContainingType != null &&
+            locals.DispatchType != null &&
+            DerivesFrom(locals.DispatchType, method.ContainingType))
+        {
+            method = FindMostDerivedOverride(locals.DispatchType, method);
+        }
+
         var rooted = locals.IsBuilderRooted(invocation);
         var entityContext = rooted
             ? GetEntityTypeOfBuilder(invocation.Expression, locals, cancellationToken)
@@ -338,9 +365,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         // Map each builder argument to the helper parameter that receives it, so a
         // shared helper configures the right entity per parameter.
-        Dictionary<ISymbol, EntityTarget>? parameterEntities = null;
+        Dictionary<ISymbol, PropertyContext>? parameterEntities = null;
         HashSet<ISymbol>? unrootedParameters = null;
-        var parameters = method.Parameters;
+        var parameters = method.OriginalDefinition.Parameters;
         var offset = resolved?.ReducedFrom != null ? 1 : 0;
 
         if (offset == 1 &&
@@ -363,9 +390,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     cancellationToken);
                 if (receiverEntity != null)
                 {
-                    parameterEntities ??= new Dictionary<ISymbol, EntityTarget>(
+                    parameterEntities ??= new Dictionary<ISymbol, PropertyContext>(
                         SymbolEqualityComparer.Default);
-                    parameterEntities[parameters[0]] = new EntityTarget(receiverEntity);
+                    parameterEntities[parameters[0]] = new PropertyContext { EntityType = receiverEntity };
                 }
             }
         }
@@ -416,11 +443,19 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             }
 
             var argumentEntity = GetEntityTypeOfBuilder(expression, locals, cancellationToken);
-            if (argumentEntity != null && parameterIndex < parameters.Length)
+            if (parameterIndex < parameters.Length)
             {
-                parameterEntities ??= new Dictionary<ISymbol, EntityTarget>(
-                    SymbolEqualityComparer.Default);
-                parameterEntities[parameters[parameterIndex]] = new EntityTarget(argumentEntity);
+                // An owned-navigation builder argument (OwnsOne(o => o.Total,
+                // b => ConfigureMoney(b))) carries its full owned context.
+                var argumentContext = argumentEntity != null
+                    ? new PropertyContext { EntityType = argumentEntity }
+                    : ResolveArgumentBuilderContext(expression, locals, cancellationToken);
+                if (argumentContext != null)
+                {
+                    parameterEntities ??= new Dictionary<ISymbol, PropertyContext>(
+                        SymbolEqualityComparer.Default);
+                    parameterEntities[parameters[parameterIndex]] = argumentContext;
+                }
             }
 
             if (entityContext == null)
@@ -465,6 +500,20 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         {
             scan.VisitingHelpers.Remove(key);
         }
+    }
+
+    private static bool DerivesFrom(INamedTypeSymbol type, INamedTypeSymbol baseType)
+    {
+        var current = type;
+        while (current != null)
+        {
+            if (SymbolEqualityComparer.Default.Equals(current, baseType))
+                return true;
+
+            current = current.BaseType;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -677,7 +726,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             }
 
             var builderArgument = invocation.ArgumentList.Arguments[0].Expression;
-            if (!TryResolvePropertyBuilderTarget(builderArgument, locals, cancellationToken,
+            if (!locals.IsBuilderRootedExpression(builderArgument) ||
+                !TryResolvePropertyBuilderTarget(builderArgument, locals, cancellationToken,
                     out var extensionContext, out var extensionPropertyName) ||
                 extensionPropertyName == null)
             {
@@ -935,10 +985,24 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var argument = invocation.ArgumentList.Arguments[0].Expression;
             var argumentType = ResolveConfigurationArgumentType(argument, invocation, locals,
                 semanticModel, cancellationToken);
-            if (argumentType != null)
-                scan.AppliedConfigTypes.Add(argumentType);
-            else
+            if (argumentType == null)
+            {
                 scan.AppliesAllConfigurations = true;
+                return;
+            }
+
+            // ApplyConfiguration<TEntity>(config) selects the entity interface;
+            // the non-generic overload applies every interface the config implements.
+            INamedTypeSymbol? entityFilter = null;
+            if (invocation.Expression is MemberAccessExpressionSyntax applyAccess &&
+                applyAccess.Name is GenericNameSyntax applyGeneric &&
+                applyGeneric.TypeArgumentList.Arguments.Count == 1)
+            {
+                entityFilter = ResolveTypeSyntax(applyGeneric.TypeArgumentList.Arguments[0],
+                    compilationModel, semanticModel, cancellationToken);
+            }
+
+            scan.AppliedConfigTypes.Add((argumentType, entityFilter));
             return;
         }
 
@@ -949,7 +1013,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var configType = ResolveTypeSyntax(generic.TypeArgumentList.Arguments[0], compilationModel,
                 semanticModel, cancellationToken);
             if (configType != null)
-                scan.AppliedConfigTypes.Add(configType);
+                scan.AppliedConfigTypes.Add((configType, null));
             else
                 scan.AppliesAllConfigurations = true;
             return;
@@ -1023,7 +1087,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     Microsoft.CodeAnalysis.CSharp.SyntaxKind.LogicalOrExpression, included,
                     compilationModel, semanticModel, cancellationToken))
                 return false;
-
             // Predicate-selected types still go through assembly discovery: they must
             // belong to the scanned assembly and be instantiable.
             var assembly = ResolveAssemblyArgument(assemblyArgument, compilationModel,
@@ -1037,7 +1100,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 if (!IsInstantiableConfiguration(type))
                     continue;
 
-                scan.AppliedConfigTypes.Add(type);
+                scan.AppliedConfigTypes.Add((type, null));
             }
 
             return true;
@@ -1402,14 +1465,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             ConfigurationScan scan,
             SemanticModel semanticModel,
             CancellationToken cancellationToken,
-            IReadOnlyDictionary<ISymbol, EntityTarget>? parameterEntities = null,
-            HashSet<ISymbol>? unrootedParameters = null)
+            IReadOnlyDictionary<ISymbol, PropertyContext>? parameterEntities = null,
+            HashSet<ISymbol>? unrootedParameters = null,
+            INamedTypeSymbol? dispatchType = null)
         {
             _scope = scope;
             _compilationModel = compilationModel;
             DefaultContext = defaultContext ?? new PropertyContext();
             ParameterEntities = parameterEntities;
             UnrootedParameters = unrootedParameters;
+            DispatchType = dispatchType;
             _scan = scan;
             SemanticModel = semanticModel;
             CancellationToken = cancellationToken;
@@ -1417,6 +1482,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             CollectExecutedBodies(cancellationToken);
             CollectAssignments(cancellationToken);
         }
+
+        /// <summary>
+        /// The concrete type virtual helpers dispatch on — the DbContext being
+        /// analyzed for OnModelCreating bodies, the configuration class otherwise.
+        /// </summary>
+        public INamedTypeSymbol? DispatchType { get; }
 
         public SemanticModel SemanticModel { get; }
 
@@ -1430,7 +1501,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         /// Per-parameter entity contexts for helper methods that receive multiple
         /// entity builders (Configure(order, invoice)).
         /// </summary>
-        public IReadOnlyDictionary<ISymbol, EntityTarget>? ParameterEntities { get; }
+        public IReadOnlyDictionary<ISymbol, PropertyContext>? ParameterEntities { get; }
 
         /// <summary>
         /// Helper parameters bound to builder arguments that are not part of this
@@ -1935,11 +2006,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             if (rootSymbol is IParameterSymbol parameter &&
                 locals.ParameterEntities?.TryGetValue(parameter, out var parameterTarget) == true)
             {
-                return new PropertyContext
-                {
-                    EntityType = parameterTarget.Type,
-                    IsShared = parameterTarget.IsShared
-                };
+                return parameterTarget;
             }
 
             // A lambda parameter resolves to the context of the call that supplies
@@ -2044,6 +2111,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 return new PropertyContext { EntityType = target.Type, IsShared = target.IsShared };
             case "OwnsOne":
             case "OwnsMany":
+                // A nested OwnsOne inside another OwnsOne lambda targets the
+                // intermediate owned type, which we cannot resolve syntactically.
+                if (FindEnclosingOwnsCall(lambda) != null)
+                    return new PropertyContext();
+
                 var owner = ResolveOwnerEntity(call, locals, cancellationToken);
                 var navigation = ExtractNavigationName(call, locals.SemanticModel, cancellationToken);
                 return new PropertyContext
@@ -2055,6 +2127,27 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             default:
                 return null;
         }
+    }
+
+    /// <summary>
+    /// The context a builder argument carries into a helper call: an owned-
+    /// navigation builder parameter resolves to its owned context, an entity-
+    /// builder lambda parameter to its entity.
+    /// </summary>
+    private static PropertyContext? ResolveArgumentBuilderContext(
+        ExpressionSyntax expression,
+        BuilderLocals locals,
+        CancellationToken cancellationToken)
+    {
+        var root = ExtractRootIdentifier(expression);
+        if (root == null ||
+            locals.SemanticModel.GetSymbolInfo(root, cancellationToken).Symbol
+                is not IParameterSymbol parameter)
+        {
+            return null;
+        }
+
+        return ResolveLambdaParameterContext(parameter, locals, cancellationToken);
     }
 
     private static PropertyContext ResolveOwnedContext(
@@ -2138,7 +2231,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             if (rootSymbol is IParameterSymbol parameter &&
                 locals.ParameterEntities?.TryGetValue(parameter, out var parameterTarget) == true)
             {
-                return parameterTarget;
+                // An owned-builder parameter owns nested navigations we cannot
+                // name; stay ambiguous rather than misattributing to its owner.
+                return parameterTarget.IsOwned
+                    ? new EntityTarget(null)
+                    : new EntityTarget(parameterTarget.EntityType, parameterTarget.IsShared);
             }
 
             var resolution = locals.ResolveLocal(rootSymbol, ownsCall.SpanStart);

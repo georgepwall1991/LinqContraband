@@ -156,6 +156,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     var ownedType = ResolveOwnedElementType(propertyType);
                     if (ownedType == null || !IsOwnedType(ownedType, scan.OwnedEntities)) continue;
 
+                    // Implicit [Owned] discovery follows EF's reference-navigation
+                    // convention: a getter-only reference maps nothing. Explicit
+                    // OwnsOne calls and collection navigations are unaffected.
+                    var explicitlyOwned = scan.OwnedEntities.Contains(ownedType);
+                    var isCollection = !SymbolEqualityComparer.Default.Equals(ownedType, propertyType);
+                    if (!explicitlyOwned && !isCollection && property.SetMethod == null)
+                        continue;
+
+
                     scan.AddOwnedUsage(ownedType, entity, property.Name);
                     if (entityTypes.Add(ownedType))
                         queue.Enqueue(ownedType);
@@ -185,7 +194,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 if (attribute.ConstructorArguments.Length == 1 &&
                     attribute.ConstructorArguments[0].Value is INamedTypeSymbol configType)
                 {
-                    scan.AppliedConfigTypes.Add(configType);
+                    scan.AppliedConfigTypes.Add((configType, entity));
                     continue;
                 }
 
@@ -195,7 +204,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     attributeClass.TypeArguments.Length >= 1 &&
                     attributeClass.TypeArguments[0] is INamedTypeSymbol genericConfig)
                 {
-                    scan.AppliedConfigTypes.Add(genericConfig);
+                    scan.AppliedConfigTypes.Add((genericConfig, entity));
                 }
             }
         }
@@ -279,6 +288,19 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     // base type that declares the property (Entity<Base>().Property(b => b.Price)).
                     configured = IsConfiguredOrIgnored(scan, entityType, property.Name) ||
                                  IsConfiguredOrIgnored(scan, current, property.Name);
+
+                    // An override shares the mapped property with its base
+                    // declaration: Entity<Base>().Property(b => b.Price) configures
+                    // the column Order.Price maps to.
+                    var overridden = property.OverriddenProperty;
+                    while (!configured && overridden != null)
+                    {
+                        if (IsTypeInModel(scan, overridden.ContainingType, dbSetEntities) &&
+                            IsConfiguredOrIgnored(scan, overridden.ContainingType, overridden.Name))
+                            configured = true;
+
+                        overridden = overridden.OverriddenProperty;
+                    }
 
                     // EF shares one mapped property across the hierarchy: configuring
                     // Entity<Derived>().Property(p => p.Price) also configures the
@@ -539,8 +561,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         // explicitly applies them; track the proven applications.
         public bool AppliesAllConfigurations { get; set; }
 
-        public HashSet<INamedTypeSymbol> AppliedConfigTypes { get; } =
-            new(SymbolEqualityComparer.Default);
+        // (Config, Entity): Entity is the IEntityTypeConfiguration<T> argument EF
+        // selects for a direct ApplyConfiguration<TEntity>(config) call; null means
+        // every implemented interface applies (assembly discovery, attributes).
+        public List<(INamedTypeSymbol Config, INamedTypeSymbol? Entity)> AppliedConfigTypes { get; } =
+            new();
 
         // Per-invocation exclusions: (assembly, excluded config types). Another call
         // may apply the same assembly unfiltered.

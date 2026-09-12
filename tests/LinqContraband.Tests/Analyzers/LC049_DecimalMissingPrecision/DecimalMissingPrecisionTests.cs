@@ -3521,4 +3521,258 @@ namespace NsB
 
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
+
+    [Fact]
+    public async Task TestInnocent_OverriddenPropertyConfiguredOnBase_ShouldNotTrigger()
+    {
+        // Entity<BaseOrder>().Property(b => b.Price) configures the column the
+        // Order.Price override maps to.
+        var test = Usings + Mocks + @"
+        public DbSet<BaseOrder> BaseOrders { get; set; }
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<BaseOrder>().Property(b => b.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class BaseOrder
+    {
+        public int Id { get; set; }
+        public virtual decimal Price { get; set; }
+    }
+
+    public class Order : BaseOrder
+    {
+        public override decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_GetterOnlyOwnedNavigation_ShouldNotTrigger()
+    {
+        // EF does not map a getter-only [Owned] reference navigation by convention.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Computed => new Money();
+    }
+
+    [Owned]
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_VirtualHelperOverride_ShouldNotTrigger()
+    {
+        // A concrete context inheriting OnModelCreating runs its own override of
+        // the virtual helper, not the base declaration.
+        var test = Usings + Mocks + @"
+    }
+
+    public class ConcreteContext : BaseContext
+    {
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureOrder(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public abstract class BaseContext : DbContext
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            ConfigureOrder(modelBuilder.Entity<Order>());
+        }
+
+        protected virtual void ConfigureOrder(EntityTypeBuilder<Order> builder)
+        {
+        }
+    }
+
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_MultiInterfaceConfigurationSelectsOneEntity_ShouldTrigger()
+    {
+        // ApplyConfiguration<Order>(new Combined()) runs only the Order
+        // implementation; Invoice.Price stays unconfigured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfiguration<Order>(new CombinedConfiguration());
+        }
+    }
+
+" + OrderEntity + @"
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class CombinedConfiguration : IEntityTypeConfiguration<Order>, IEntityTypeConfiguration<Invoice>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+
+        public void Configure(EntityTypeBuilder<Invoice> builder)
+        {
+            builder.Property(i => i.Price).HasPrecision(18, 4);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_GenericHelperParameterBinding_ShouldNotTrigger()
+    {
+        // Generic helper parameters bind to the declaration symbols, so each
+        // argument's entity context reaches the helper body.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            Configure<Order, Invoice>(modelBuilder.Entity<Order>(), modelBuilder.Entity<Invoice>());
+        }
+
+        private static void Configure<T1, T2>(EntityTypeBuilder<T1> first, EntityTypeBuilder<T2> second)
+            where T1 : class
+            where T2 : class
+        {
+            first.Property(""Price"").HasPrecision(18, 4);
+            second.Property(""Total"").HasPrecision(18, 4);
+        }
+    }
+
+" + OrderEntity + @"
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal Total { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_OwnedBuilderHelperArgument_ShouldNotTrigger()
+    {
+        // Passing the OwnedNavigationBuilder to a helper keeps the owned context:
+        // b.Property(m => m.Amount) configures Order.Total.Amount.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total, b => ConfigureMoney(b));
+        }
+
+        private static void ConfigureMoney(OwnedNavigationBuilder<Order, Money> builder)
+        {
+            builder.Property(m => m.Amount).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+" + MoneyEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_StaticExtensionOnForeignBuilder_ShouldTrigger()
+    {
+        // HasColumnType on another model's builder configures nothing here.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var other = new ModelBuilder();
+            RelationalPropertyBuilderExtensions.HasColumnType(
+                other.Entity<Order>().Property(o => o.Price), ""decimal(18,4)"");
+        }
+    }
+
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_NestedOwnsOneLambdaParameter_ShouldNotTrigger()
+    {
+        // Inside a nested OwnsOne lambda the parameter targets the intermediate
+        // owned type; recording it as Order|B|Price would mis-key the mapping.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.A,
+                a => a.OwnsOne(x => x.B, b => b.Property(p => p.Price).HasPrecision(18, 4)));
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public LevelA A { get; set; }
+    }
+
+    [Owned]
+    public class LevelA
+    {
+        public LevelB B { get; set; }
+    }
+
+    [Owned]
+    public class LevelB
+    {
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
 }
