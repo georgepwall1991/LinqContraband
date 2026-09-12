@@ -236,6 +236,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 if (member is not IPropertySymbol property) continue;
                 if (!seen.Add(property.Name)) continue;
                 if (property.IsStatic || property.IsIndexer || property.SetMethod == null) continue;
+                // EF convention discovery requires a public getter; a private-get or
+                // set-only property maps no column.
+                if (property.GetMethod == null ||
+                    property.GetMethod.DeclaredAccessibility != Accessibility.Public) continue;
                 if (property.DeclaredAccessibility != Accessibility.Public) continue;
                 if (!IsDecimal(property.Type)) continue;
                 if (HasPrecisionSuppressingAttribute(property)) continue;
@@ -516,6 +520,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             new();
 
         public HashSet<IAssemblySymbol> AppliedAssemblies { get; } =
+            new(SymbolEqualityComparer.Default);
+
+        // Source helper methods already scanned, so recursive configuration helpers
+        // terminate.
+        public HashSet<IMethodSymbol> VisitedHelpers { get; } =
             new(SymbolEqualityComparer.Default);
 
         public void AddOwnedUsage(INamedTypeSymbol ownedType, INamedTypeSymbol owner, string navigation)
