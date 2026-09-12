@@ -160,12 +160,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             // base member overridden further down, the runtime invokes the most
             // derived override. Scan that body, not the base implementation.
             configureMethod = FindMostDerivedOverride(type, configureMethod);
-
             foreach (var syntaxRef in configureMethod.DeclaringSyntaxReferences)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var syntax = syntaxRef.GetSyntax(cancellationToken);
-                ProcessConfigurationSyntax(syntax, compilationModel, entityType, scan, cancellationToken);
+                ProcessConfigurationSyntax(syntax, compilationModel,
+                    new PropertyContext { EntityType = entityType }, scan, cancellationToken);
             }
         }
     }
@@ -210,13 +210,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     private static void ProcessConfigurationSyntax(
         SyntaxNode syntax,
         CompilationModel compilationModel,
-        INamedTypeSymbol? configuredEntityType,
+        PropertyContext? defaultContext,
         ConfigurationScan scan,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<ISymbol, EntityTarget>? parameterEntities = null)
     {
         var semanticModel = compilationModel.Compilation.GetSemanticModel(syntax.SyntaxTree);
-        var locals = new BuilderLocals(syntax, compilationModel, configuredEntityType, scan,
-            semanticModel, cancellationToken);
+        var locals = new BuilderLocals(syntax, compilationModel, defaultContext, scan,
+            semanticModel, cancellationToken, parameterEntities);
 
         foreach (var invocation in syntax.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
@@ -247,6 +248,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                             scan.OwnedEntities.Add(ownedType);
                     }
 
+                    // A method-group callback (OwnsOne(o => o.Total, ConfigureOwned))
+                    // configures the owned type in a source method we must scan.
+                    FollowCallbackArguments(invocation, locals, compilationModel, scan,
+                        semanticModel, cancellationToken);
                     break;
 
                 case "HasPrecision":
@@ -294,6 +299,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         SemanticModel semanticModel,
         CancellationToken cancellationToken)
     {
+        // Method-group callbacks (Entity<Order>(ConfigureOrder)) name a source
+        // method that configures the entity; scan it even when the invoked method
+        // itself is metadata-only.
+        FollowCallbackArguments(invocation, locals, compilationModel, scan,
+            semanticModel, cancellationToken);
+
         // Reduced extension calls (modelBuilder.ConfigurePrices()) resolve to the
         // reduced symbol; normalize to the source declaration.
         var resolved = semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol
@@ -311,9 +322,44 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             ? GetEntityTypeOfBuilder(invocation.Expression, locals, cancellationToken)
             : null;
 
+        // Map each builder argument to the helper parameter that receives it, so a
+        // shared helper configures the right entity per parameter.
+        Dictionary<ISymbol, EntityTarget>? parameterEntities = null;
+        var parameters = method.Parameters;
+        var offset = resolved?.ReducedFrom != null ? 1 : 0;
+
+        if (offset == 1 &&
+            invocation.Expression is MemberAccessExpressionSyntax receiverAccess &&
+            parameters.Length > 0)
+        {
+            var receiverEntity = GetEntityTypeOfBuilder(receiverAccess.Expression, locals,
+                cancellationToken);
+            if (receiverEntity != null)
+            {
+                parameterEntities ??= new Dictionary<ISymbol, EntityTarget>(
+                    SymbolEqualityComparer.Default);
+                parameterEntities[parameters[0]] = new EntityTarget(receiverEntity);
+            }
+        }
+
+        var entityConflict = false;
+        var argumentIndex = 0;
         foreach (var argument in invocation.ArgumentList.Arguments)
         {
             var expression = argument.Expression;
+            var parameterIndex = argumentIndex++ + offset;
+            if (argument.NameColon?.Name.Identifier.Text is { } namedArg)
+            {
+                for (var i = offset; i < parameters.Length; i++)
+                {
+                    if (parameters[i].Name == namedArg)
+                    {
+                        parameterIndex = i;
+                        break;
+                    }
+                }
+            }
+
             if (!locals.IsBuilderRootedExpression(expression))
                 continue;
 
@@ -326,12 +372,31 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 propertyName != null)
             {
                 RecordConfiguration(scan, propertyContext, propertyName, configured: true);
+                continue;
             }
-            else if (entityContext == null)
+
+            var argumentEntity = GetEntityTypeOfBuilder(expression, locals, cancellationToken);
+            if (argumentEntity != null && parameterIndex < parameters.Length)
             {
-                entityContext = GetEntityTypeOfBuilder(expression, locals, cancellationToken);
+                parameterEntities ??= new Dictionary<ISymbol, EntityTarget>(
+                    SymbolEqualityComparer.Default);
+                parameterEntities[parameters[parameterIndex]] = new EntityTarget(argumentEntity);
+            }
+
+            if (entityContext == null)
+            {
+                entityContext = argumentEntity;
+            }
+            else if (argumentEntity != null &&
+                     !SymbolEqualityComparer.Default.Equals(entityContext, argumentEntity))
+            {
+                entityConflict = true;
             }
         }
+
+        // Distinct entity arguments share no single fallback context.
+        if (entityConflict)
+            entityContext = null;
 
         if (!rooted)
             return;
@@ -349,14 +414,94 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var helperSyntax = syntaxRef.GetSyntax(cancellationToken);
-                ProcessConfigurationSyntax(helperSyntax, compilationModel, entityContext, scan,
-                    cancellationToken);
+                ProcessConfigurationSyntax(helperSyntax, compilationModel,
+                    new PropertyContext { EntityType = entityContext }, scan,
+                    cancellationToken, parameterEntities);
             }
         }
         finally
         {
             scan.VisitingHelpers.Remove(key);
         }
+    }
+
+    /// <summary>
+    /// Scans method-group callback arguments (Entity&lt;T&gt;(ConfigureOrder),
+    /// OwnsOne(o => o.Total, ConfigureOwned)) by resolving the referenced source
+    /// method and processing its body under the callback's context.
+    /// </summary>
+    private static void FollowCallbackArguments(
+        InvocationExpressionSyntax invocation,
+        BuilderLocals locals,
+        CompilationModel compilationModel,
+        ConfigurationScan scan,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        foreach (var argument in invocation.ArgumentList.Arguments)
+        {
+            var expression = argument.Expression;
+            if (expression is not (IdentifierNameSyntax or MemberAccessExpressionSyntax))
+                continue;
+
+            if (semanticModel.GetSymbolInfo(expression, cancellationToken).Symbol
+                    is not IMethodSymbol callback ||
+                callback.DeclaringSyntaxReferences.Length == 0)
+            {
+                continue;
+            }
+
+            var context = ResolveCallbackContext(invocation, locals, cancellationToken);
+            var key = (callback.OriginalDefinition, context.EntityType);
+            if (!scan.VisitingHelpers.Add(key))
+                continue;
+
+            try
+            {
+                foreach (var syntaxRef in callback.DeclaringSyntaxReferences)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var callbackSyntax = syntaxRef.GetSyntax(cancellationToken);
+                    ProcessConfigurationSyntax(callbackSyntax, compilationModel, context, scan,
+                        cancellationToken);
+                }
+            }
+            finally
+            {
+                scan.VisitingHelpers.Remove(key);
+            }
+        }
+    }
+
+    private static PropertyContext ResolveCallbackContext(
+        InvocationExpressionSyntax invocation,
+        BuilderLocals locals,
+        CancellationToken cancellationToken)
+    {
+        if (invocation.Expression is MemberAccessExpressionSyntax memberAccess)
+        {
+            switch (memberAccess.Name.Identifier.Text)
+            {
+                case "Entity":
+                    var target = ResolveEntityTypeArgument(invocation, locals.CompilationModel,
+                        locals.SemanticModel, cancellationToken);
+                    return new PropertyContext { EntityType = target.Type, IsShared = target.IsShared };
+                case "OwnsOne":
+                case "OwnsMany":
+                    // The callback parameter is the owned-navigation builder.
+                    var owner = ResolveOwnerEntity(invocation, locals, cancellationToken);
+                    var navigation = ExtractNavigationName(invocation, locals.SemanticModel,
+                        cancellationToken);
+                    return new PropertyContext
+                    {
+                        OwnedOwner = owner.Type,
+                        OwnedNavigation = navigation,
+                        IsShared = owner.IsShared
+                    };
+            }
+        }
+
+        return new PropertyContext { EntityType = locals.DefaultContext.EntityType };
     }
 
     private static bool TryResolvePropertyBuilderTarget(
@@ -1012,6 +1157,66 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         return null;
     }
 
+    /// <summary>
+    /// The navigation name of an OwnsOne/OwnsMany call: the last argument that is
+    /// not the configuration callback.
+    /// </summary>
+    private static string? ExtractNavigationName(
+        InvocationExpressionSyntax ownsCall,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        var arguments = ownsCall.ArgumentList.Arguments;
+        if (arguments.Count == 0)
+            return null;
+
+        var navigation = arguments[arguments.Count - 1].Expression;
+        if (arguments.Count >= 2 &&
+            semanticModel.GetTypeInfo(navigation, cancellationToken).ConvertedType
+                is INamedTypeSymbol { TypeKind: TypeKind.Delegate })
+        {
+            navigation = arguments[arguments.Count - 2].Expression;
+        }
+
+        if (navigation is LiteralExpressionSyntax literal)
+            return literal.Token.ValueText;
+
+        var constant = semanticModel.GetConstantValue(navigation, cancellationToken);
+        if (constant.HasValue && constant.Value is string constantName)
+            return constantName;
+
+        if (navigation is LambdaExpressionSyntax lambda)
+        {
+            var body = lambda switch
+            {
+                SimpleLambdaExpressionSyntax simple => simple.Body,
+                ParenthesizedLambdaExpressionSyntax parenthesized => parenthesized.Body,
+                _ => null
+            };
+
+            return body is ExpressionSyntax bodyExpression
+                ? ExtractLastMemberName(bodyExpression)
+                : null;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Whether an OwnsOne/OwnsMany call is the callback overload — its last
+    /// argument converts to a delegate type (lambda or method group).
+    /// </summary>
+    private static bool IsCallbackOverload(
+        InvocationExpressionSyntax ownsCall,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        var arguments = ownsCall.ArgumentList.Arguments;
+        return arguments.Count >= 2 &&
+               semanticModel.GetTypeInfo(arguments[arguments.Count - 1].Expression, cancellationToken)
+                   .ConvertedType is INamedTypeSymbol { TypeKind: TypeKind.Delegate };
+    }
+
     private static string? ExtractLastMemberName(ExpressionSyntax expression)
     {
         while (true)
@@ -1084,14 +1289,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         public BuilderLocals(
             SyntaxNode scope,
             CompilationModel compilationModel,
-            INamedTypeSymbol? configuredEntityType,
+            PropertyContext? defaultContext,
             ConfigurationScan scan,
             SemanticModel semanticModel,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            IReadOnlyDictionary<ISymbol, EntityTarget>? parameterEntities = null)
         {
             _scope = scope;
             _compilationModel = compilationModel;
-            ConfiguredEntityType = configuredEntityType;
+            DefaultContext = defaultContext ?? new PropertyContext();
+            ParameterEntities = parameterEntities;
             _scan = scan;
             SemanticModel = semanticModel;
             CancellationToken = cancellationToken;
@@ -1102,7 +1309,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         public SemanticModel SemanticModel { get; }
 
-        public INamedTypeSymbol? ConfiguredEntityType { get; }
+        /// <summary>
+        /// The context a bare builder parameter falls back to: the configured entity
+        /// in IEntityTypeConfiguration&lt;T&gt;.Configure, or the callback's target.
+        /// </summary>
+        public PropertyContext DefaultContext { get; }
+
+        /// <summary>
+        /// Per-parameter entity contexts for helper methods that receive multiple
+        /// entity builders (Configure(order, invoice)).
+        /// </summary>
+        public IReadOnlyDictionary<ISymbol, EntityTarget>? ParameterEntities { get; }
 
         public CancellationToken CancellationToken { get; }
 
@@ -1305,10 +1522,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     if (parameter.DeclaringSyntaxReferences.Length > 0 &&
                         parameter.DeclaringSyntaxReferences[0]
                             .GetSyntax(CancellationToken) is ParameterSyntax parameterSyntax &&
-                        parameterSyntax.Parent is LambdaExpressionSyntax)
+                        EnclosingLambda(parameterSyntax) is { } parameterLambda)
                     {
                         return visiting.Add(parameter) &&
-                               IsLambdaParameterRooted(parameterSyntax, modelBuilderOnly, visiting);
+                               IsLambdaParameterRooted(parameterLambda, modelBuilderOnly, visiting);
                     }
 
                     return modelBuilderOnly
@@ -1354,12 +1571,22 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         }
 
         private bool IsLambdaParameterRooted(
-            ParameterSyntax parameterSyntax,
+            LambdaExpressionSyntax lambda,
             bool modelBuilderOnly,
             HashSet<ISymbol> visiting)
         {
-            if (parameterSyntax.Parent is not LambdaExpressionSyntax lambda ||
-                lambda.Parent is not ArgumentSyntax argument ||
+            // The lambda may be passed inline (Entity<Order>(b => ...)) or stored in
+            // a local that is later passed (var cb = b => ...; Entity<Order>(cb)).
+            ExpressionSyntax? supplied = lambda;
+            while (supplied?.Parent is EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator })
+            {
+                if (SemanticModel.GetDeclaredSymbol(declarator, CancellationToken) is not { } heldLocal)
+                    return false;
+
+                supplied = FindLambdaUse(heldLocal);
+            }
+
+            if (supplied?.Parent is not ArgumentSyntax argument ||
                 argument.Parent is not ArgumentListSyntax argumentList ||
                 argumentList.Parent is not InvocationExpressionSyntax call)
             {
@@ -1374,6 +1601,32 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return IsRooted(symbol, call.SpanStart, modelBuilderOnly, visiting);
         }
 
+        private ExpressionSyntax? FindLambdaUse(ISymbol heldLocal)
+        {
+            foreach (var identifier in _scope.DescendantNodes().OfType<IdentifierNameSyntax>())
+            {
+                if (identifier.Parent is not ArgumentSyntax)
+                    continue;
+
+                if (SymbolEqualityComparer.Default.Equals(
+                        SemanticModel.GetSymbolInfo(identifier, CancellationToken).Symbol, heldLocal))
+                    return identifier;
+            }
+
+            return null;
+        }
+
+        private static LambdaExpressionSyntax? EnclosingLambda(ParameterSyntax parameter)
+        {
+            return parameter.Parent switch
+            {
+                // b => ... — the parameter's parent is the lambda itself.
+                LambdaExpressionSyntax simple => simple,
+                // (b) => ... — the parameter sits in the lambda's parameter list.
+                ParameterListSyntax { Parent: LambdaExpressionSyntax parenthesized } => parenthesized,
+                _ => null
+            };
+        }
         private static bool IsEfCoreNamespace(INamespaceSymbol? ns)
         {
             var name = ns?.ToString();
@@ -1481,7 +1734,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 // The callback overload returns the owner's entity builder, not an
                 // owned-navigation builder.
                 var owner = ResolveOwnerEntity(ownsCall, this, CancellationToken);
-                if (ownsCall.ArgumentList.Arguments.Count >= 2)
+                if (IsCallbackOverload(ownsCall, SemanticModel, CancellationToken))
                 {
                     return new LocalResolution
                     {
@@ -1495,7 +1748,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 {
                     Kind = LocalKind.Owned,
                     OwnedOwner = owner.Type,
-                    OwnedNavigation = ExtractPropertyName(ownsCall, SemanticModel, CancellationToken),
+                    OwnedNavigation = ExtractNavigationName(ownsCall, SemanticModel, CancellationToken),
                     IsShared = owner.IsShared
                 };
             }
@@ -1530,13 +1783,23 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (chainOwns != null)
             return ResolveOwnedContext(chainOwns, propertyCall, locals, cancellationToken);
 
-        // A known builder local wins over enclosing callbacks: inside
-        // OwnsOne(o => o.Total, b => order.Property(o => o.Amount)...) the call on the
-        // captured `order` local still configures the owner entity.
+        // A known builder local or mapped helper parameter wins over enclosing
+        // callbacks: inside OwnsOne(o => o.Total, b => order.Property(...)...) the
+        // call on the captured `order` local still configures the owner entity.
         var root = ExtractRootIdentifier(propertyCall);
         if (root != null &&
             locals.SemanticModel.GetSymbolInfo(root, cancellationToken).Symbol is { } rootSymbol)
         {
+            if (rootSymbol is IParameterSymbol parameter &&
+                locals.ParameterEntities?.TryGetValue(parameter, out var parameterTarget) == true)
+            {
+                return new PropertyContext
+                {
+                    EntityType = parameterTarget.Type,
+                    IsShared = parameterTarget.IsShared
+                };
+            }
+
             var resolution = locals.ResolveLocal(rootSymbol, propertyCall.SpanStart);
             switch (resolution.Kind)
             {
@@ -1560,12 +1823,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             }
         }
 
-        // Inside an OwnsOne/OwnsMany configuration lambda the builder targets the owned type.
-        var enclosingOwns = FindEnclosingOwnsCall(propertyCall);
-        if (enclosingOwns != null)
-            return ResolveOwnedContext(enclosingOwns, propertyCall, locals, cancellationToken);
-
         // modelBuilder.Entity<T>().Property(...) chains name the entity directly.
+        // The receiver chain wins over an enclosing OwnsOne lambda: inside
+        // OwnsOne(o => o.Total, b => modelBuilder.Entity<Invoice>().Property(...))
+        // the explicit Entity call still configures Invoice.
         var entityCall = FindCallInReceiverChain(propertyCall, "Entity");
         if (entityCall != null)
         {
@@ -1573,6 +1834,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 locals.SemanticModel, cancellationToken);
             return new PropertyContext { EntityType = target.Type, IsShared = target.IsShared };
         }
+
+        // Inside an OwnsOne/OwnsMany configuration lambda the builder targets the owned type.
+        var enclosingOwns = FindEnclosingOwnsCall(propertyCall);
+        if (enclosingOwns != null)
+            return ResolveOwnedContext(enclosingOwns, propertyCall, locals, cancellationToken);
 
         // modelBuilder.Entity<T>(b => b.Property(...)): the callback parameter targets T.
         var enclosingEntityCall = FindEnclosingEntityCall(propertyCall);
@@ -1583,8 +1849,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return new PropertyContext { EntityType = target.Type, IsShared = target.IsShared };
         }
 
-        // Inside IEntityTypeConfiguration<T>.Configure the builder targets T.
-        return new PropertyContext { EntityType = locals.ConfiguredEntityType };
+        // Inside IEntityTypeConfiguration<T>.Configure the builder targets T; inside
+        // a helper or callback it targets whatever context the caller supplied.
+        return locals.DefaultContext;
     }
 
     private static PropertyContext ResolveOwnedContext(
@@ -1597,7 +1864,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         //   Entity<Order>().OwnsOne(o => o.Total, b => { }).Property(o => o.Price)
         // configures Order.Price, not an owned property. Inside the callback the
         // parameter still targets the owned type.
-        if (ownsCall.ArgumentList.Arguments.Count >= 2 &&
+        if (IsCallbackOverload(ownsCall, locals.SemanticModel, cancellationToken) &&
             FindEnclosingOwnsCall(propertyCall) == null)
         {
             var callbackOwner = ResolveOwnerEntity(ownsCall, locals, cancellationToken);
@@ -1608,7 +1875,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             };
         }
 
-        var navigation = ExtractPropertyName(ownsCall, locals.SemanticModel, cancellationToken);
+        var navigation = ExtractNavigationName(ownsCall, locals.SemanticModel, cancellationToken);
 
         // A nested OwnsOne inside another OwnsOne lambda targets the intermediate
         // owned type, which we cannot resolve syntactically. Recording the root
@@ -1629,7 +1896,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         return new PropertyContext();
     }
-
 
     private static InvocationExpressionSyntax? FindEnclosingEntityCall(SyntaxNode node)
     {
@@ -1666,6 +1932,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (root != null &&
             locals.SemanticModel.GetSymbolInfo(root, cancellationToken).Symbol is { } rootSymbol)
         {
+            if (rootSymbol is IParameterSymbol parameter &&
+                locals.ParameterEntities?.TryGetValue(parameter, out var parameterTarget) == true)
+            {
+                return parameterTarget;
+            }
+
             var resolution = locals.ResolveLocal(rootSymbol, ownsCall.SpanStart);
             if (resolution.Kind == LocalKind.Entity)
                 return new EntityTarget(resolution.EntityType, resolution.IsShared);
@@ -1678,7 +1950,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return ResolveEntityTypeArgument(enclosingEntityCall, locals.CompilationModel,
                 locals.SemanticModel, cancellationToken);
 
-        return new EntityTarget(locals.ConfiguredEntityType);
+        return new EntityTarget(locals.DefaultContext.EntityType, locals.DefaultContext.IsShared);
     }
 
     private static InvocationExpressionSyntax? FindEnclosingOwnsCall(SyntaxNode node)
@@ -1718,8 +1990,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 locals.SemanticModel, cancellationToken);
         }
 
+        // OwnsOne(typeof(Money), "Total"): the owned type is the first argument.
+        if (ownsCall.ArgumentList.Arguments.Count >= 1 &&
+            ownsCall.ArgumentList.Arguments[0].Expression is TypeOfExpressionSyntax typeOf)
+        {
+            return ResolveTypeSyntax(typeOf.Type, locals.CompilationModel,
+                locals.SemanticModel, cancellationToken);
+        }
+
         // OwnsOne(e => e.Address): resolve the navigation property's type on the owning entity.
-        var navName = ExtractPropertyName(ownsCall, locals.SemanticModel, cancellationToken);
+        var navName = ExtractNavigationName(ownsCall, locals.SemanticModel, cancellationToken);
         if (navName == null)
             return null;
 

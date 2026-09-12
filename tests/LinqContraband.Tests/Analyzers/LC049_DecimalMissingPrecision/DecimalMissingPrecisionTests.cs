@@ -103,6 +103,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
         public EntityTypeBuilder<T> Ignore(System.Linq.Expressions.Expression<Func<T, object>> expression) => this;
         public OwnedNavigationBuilder<T, TOwned> OwnsOne<TOwned>(System.Linq.Expressions.Expression<Func<T, TOwned>> navigation) => new OwnedNavigationBuilder<T, TOwned>();
         public EntityTypeBuilder<T> OwnsOne<TOwned>(System.Linq.Expressions.Expression<Func<T, TOwned>> navigation, Action<OwnedNavigationBuilder<T, TOwned>> buildAction) => this;
+        public OwnedNavigationBuilder<T, object> OwnsOne(Type ownedType, string navigationName) => new OwnedNavigationBuilder<T, object>();
         public OwnedNavigationBuilder<T, TOwnedElement> OwnsMany<TOwnedElement>(System.Linq.Expressions.Expression<Func<T, System.Collections.Generic.IEnumerable<TOwnedElement>>> navigation) => new OwnedNavigationBuilder<T, TOwnedElement>();
         public EntityTypeBuilder<T> OwnsMany<TOwnedElement>(System.Linq.Expressions.Expression<Func<T, System.Collections.Generic.IEnumerable<TOwnedElement>>> navigation, Action<OwnedNavigationBuilder<T, TOwnedElement>> buildAction) => this;
     }
@@ -2989,6 +2990,229 @@ namespace NsB
             builder.Property(m => m.Amount).HasPrecision(18, 4);
         }
     }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_EntityMethodGroupCallback_ShouldNotTrigger()
+    {
+        // Entity<Order>(ConfigureOrder) passes a method group, not a lambda; the
+        // referenced method still configures the entity.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>(ConfigureOrder);
+        }
+
+        private static void ConfigureOrder(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_OwnsOneMethodGroupCallback_ShouldNotTrigger()
+    {
+        // OwnsOne(o => o.Total, ConfigureTotal) passes a method group configuring
+        // the owned type.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total, ConfigureTotal);
+        }
+
+        private static void ConfigureTotal(OwnedNavigationBuilder<Order, Money> builder)
+        {
+            builder.Property(m => m.Amount).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+" + MoneyEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_MultiBuilderHelperConfiguresOnlyItsParameter_ShouldTrigger()
+    {
+        // Configure(order, invoice) configures only the invoice builder; the order
+        // builder's Price stays unconfigured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var order = modelBuilder.Entity<Order>();
+            var invoice = modelBuilder.Entity<Invoice>();
+            Configure(order, invoice);
+        }
+
+        private static void Configure(EntityTypeBuilder<Order> order, EntityTypeBuilder<Invoice> invoice)
+        {
+            invoice.Property(i => i.Total).HasPrecision(18, 4);
+        }
+    }
+
+" + OrderEntityMarked + @"
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal Total { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_MultiBuilderHelperPerParameter_ShouldNotTrigger()
+    {
+        // Each parameter keeps its own entity context inside the shared helper.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var order = modelBuilder.Entity<Order>();
+            var invoice = modelBuilder.Entity<Invoice>();
+            Configure(order, invoice);
+        }
+
+        private static void Configure(EntityTypeBuilder<Order> order, EntityTypeBuilder<Invoice> invoice)
+        {
+            order.Property(o => o.Price).HasPrecision(18, 4);
+            invoice.Property(i => i.Total).HasPrecision(18, 4);
+        }
+    }
+
+" + OrderEntity + @"
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal Total { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_EntityChainInsideOwnsOneCallback_ShouldNotTrigger()
+    {
+        // An explicit Entity<Invoice>() receiver chain inside an OwnsOne callback
+        // still configures Invoice, not the owned type.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total,
+                b => modelBuilder.Entity<Invoice>().Property(i => i.Total).HasPrecision(18, 4));
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal Total { get; set; }
+    }
+
+" + MoneyEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_OwnsOneTypeAndNameOverload_ShouldTrigger()
+    {
+        // OwnsOne(typeof(Money), ""Total"") is the named overload, not a callback —
+        // the owned type's decimals still need precision.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(typeof(Money), ""Total"");
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+" + MoneyEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ParenthesizedLambdaParameter_ShouldNotTrigger()
+    {
+        // (b) => ... binds the callback parameter through the parameter list.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>((b) => b.Property(o => o.Price).HasPrecision(18, 4));
+        }
+    }
+
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_LambdaStoredInLocal_ShouldNotTrigger()
+    {
+        // A callback stored in a local still runs when passed to Entity<T>.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            Action<EntityTypeBuilder<Order>> configure = b => b.Property(o => o.Price).HasPrecision(18, 4);
+            modelBuilder.Entity<Order>(configure);
+        }
+    }
+
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
