@@ -10,6 +10,7 @@ using System;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using TestNamespace;
 ";
 
@@ -30,6 +31,8 @@ namespace System.ComponentModel.DataAnnotations.Schema
 }
 namespace Microsoft.EntityFrameworkCore
 {
+    using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
     public class PrecisionAttribute : Attribute
     {
         public PrecisionAttribute(int precision, int scale) {}
@@ -59,7 +62,9 @@ namespace Microsoft.EntityFrameworkCore
         public EntityTypeBuilder<T> Entity<T>(Action<EntityTypeBuilder<T>> buildAction) where T : class => new EntityTypeBuilder<T>();
         public EntityTypeBuilder Entity(string name) => new EntityTypeBuilder();
         public EntityTypeBuilder Entity(string name, Action<EntityTypeBuilder> buildAction) => new EntityTypeBuilder();
+        public EntityTypeBuilder Entity(Type type) => new EntityTypeBuilder();
         public PropertiesConfigurationBuilder<T> Properties<T>() => new PropertiesConfigurationBuilder<T>();
+        public ModelBuilder HasDefaultSchema(string schema) => this;
         public void Ignore<T>() where T : class {}
         public void Ignore(Type type) {}
         public void Ignore(string typeName) {}
@@ -73,7 +78,10 @@ namespace Microsoft.EntityFrameworkCore
     {
         public PropertiesConfigurationBuilder<T> Properties<T>() => new PropertiesConfigurationBuilder<T>();
     }
+}
 
+namespace Microsoft.EntityFrameworkCore.Metadata.Builders
+{
     public class PropertiesConfigurationBuilder<T>
     {
         public PropertiesConfigurationBuilder<T> HavePrecision(int precision, int scale) => this;
@@ -91,16 +99,16 @@ namespace Microsoft.EntityFrameworkCore
     {
         public PropertyBuilder Property<TProperty>(System.Linq.Expressions.Expression<Func<T, TProperty>> expression) => new PropertyBuilder();
         public EntityTypeBuilder<T> Ignore(System.Linq.Expressions.Expression<Func<T, object>> expression) => this;
-        public OwnedNavigationBuilder<TOwned> OwnsOne<TOwned>(System.Linq.Expressions.Expression<Func<T, TOwned>> navigation) => new OwnedNavigationBuilder<TOwned>();
-        public EntityTypeBuilder<T> OwnsOne<TOwned>(System.Linq.Expressions.Expression<Func<T, TOwned>> navigation, Action<OwnedNavigationBuilder<TOwned>> buildAction) => this;
-        public OwnedNavigationBuilder<TOwnedElement> OwnsMany<TOwnedElement>(System.Linq.Expressions.Expression<Func<T, System.Collections.Generic.IEnumerable<TOwnedElement>>> navigation) => new OwnedNavigationBuilder<TOwnedElement>();
-        public EntityTypeBuilder<T> OwnsMany<TOwnedElement>(System.Linq.Expressions.Expression<Func<T, System.Collections.Generic.IEnumerable<TOwnedElement>>> navigation, Action<OwnedNavigationBuilder<TOwnedElement>> buildAction) => this;
+        public OwnedNavigationBuilder<T, TOwned> OwnsOne<TOwned>(System.Linq.Expressions.Expression<Func<T, TOwned>> navigation) => new OwnedNavigationBuilder<T, TOwned>();
+        public EntityTypeBuilder<T> OwnsOne<TOwned>(System.Linq.Expressions.Expression<Func<T, TOwned>> navigation, Action<OwnedNavigationBuilder<T, TOwned>> buildAction) => this;
+        public OwnedNavigationBuilder<T, TOwnedElement> OwnsMany<TOwnedElement>(System.Linq.Expressions.Expression<Func<T, System.Collections.Generic.IEnumerable<TOwnedElement>>> navigation) => new OwnedNavigationBuilder<T, TOwnedElement>();
+        public EntityTypeBuilder<T> OwnsMany<TOwnedElement>(System.Linq.Expressions.Expression<Func<T, System.Collections.Generic.IEnumerable<TOwnedElement>>> navigation, Action<OwnedNavigationBuilder<T, TOwnedElement>> buildAction) => this;
     }
 
-    public class OwnedNavigationBuilder<TOwned>
+    public class OwnedNavigationBuilder<TOwner, TOwned>
     {
         public PropertyBuilder Property<TProperty>(System.Linq.Expressions.Expression<Func<TOwned, TProperty>> expression) => new PropertyBuilder();
-        public OwnedNavigationBuilder<TNew> OwnsOne<TNew>(System.Linq.Expressions.Expression<Func<TOwned, TNew>> navigation, Action<OwnedNavigationBuilder<TNew>> buildAction) => new OwnedNavigationBuilder<TNew>();
+        public OwnedNavigationBuilder<TOwner, TNew> OwnsOne<TNew>(System.Linq.Expressions.Expression<Func<TOwned, TNew>> navigation, Action<OwnedNavigationBuilder<TOwner, TNew>> buildAction) => new OwnedNavigationBuilder<TOwner, TNew>();
     }
 
     public class PropertyBuilder
@@ -2644,6 +2652,195 @@ namespace NsB
         public int Id { get; set; }
         public decimal Price { private get; set; }
     }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ExtensionMethodHelper_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ConfigurePrices();
+        }
+    }
+
+    public static class ModelBuilderExtensions
+    {
+        public static void ConfigurePrices(this ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ConstantPropertyName_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        private const string PriceName = nameof(Order.Price);
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(PriceName).HasPrecision(18, 4);
+        }
+    }
+
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_EntityBuilderIgnoreStringIsPropertyLevel_ShouldTrigger()
+    {
+        // order.Ignore(""Price"") ignores Order.Price; it must not be read as an
+        // entity-level ignore of a CLR type named Price.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Price> Prices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var order = modelBuilder.Entity<Order>();
+            order.Ignore(""Price"");
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Price
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_EntityTypeOfArgument_ShouldTrigger()
+    {
+        // Entity(typeof(Tax)) configures Tax.Price; Order.Price stays unconfigured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Tax> Taxes { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity(typeof(Tax)).Property(""Price"").HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Tax
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_EntityShortNameIsSharedType_ShouldTrigger()
+    {
+        // Entity(""Order"") names a shared-type entity; it does not configure the
+        // CLR type TestNamespace.Order.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity(""Order"").Property(""Price"").HasPrecision(18, 4);
+        }
+    }
+
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_EntityExactNameBindsClrType_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity(""TestNamespace.Order"").Property(""Price"").HasPrecision(18, 4);
+        }
+    }
+
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_FluentModelBuilderAlias_ShouldNotTrigger()
+    {
+        // HasDefaultSchema returns the same ModelBuilder; the alias keeps provenance.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var mb = modelBuilder.HasDefaultSchema(""sales"");
+            mb.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_CapturedBuilderSurvivesModelReassignment_ShouldNotTrigger()
+    {
+        // price was captured from modelBuilder before the reassignment; the
+        // HasPrecision call still configures Order.Price.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var mb = modelBuilder;
+            var price = mb.Entity<Order>().Property(o => o.Price);
+            mb = new ModelBuilder();
+            price.HasPrecision(18, 4);
+        }
+    }
+
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);

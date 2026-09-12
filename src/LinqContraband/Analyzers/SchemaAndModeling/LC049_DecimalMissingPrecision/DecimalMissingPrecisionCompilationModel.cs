@@ -42,6 +42,23 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             }
         }
 
+        /// <summary>
+        /// EF binds a string entity name to a CLR type only on an exact full-name
+        /// match; anything else is a shared-type entity. Short-name and suffix
+        /// matches must not resolve here.
+        /// </summary>
+        public INamedTypeSymbol? FindTypeByNameExact(string typeName, CancellationToken cancellationToken)
+        {
+            foreach (var type in GetAllTypes(cancellationToken))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (type.ToDisplayString() == typeName)
+                    return type;
+            }
+
+            return null;
+        }
+
         private TypeIndex GetTypeIndex(CancellationToken cancellationToken)
         {
             if (typeIndex != null)

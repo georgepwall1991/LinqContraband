@@ -294,7 +294,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         SemanticModel semanticModel,
         CancellationToken cancellationToken)
     {
-        var method = semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol as IMethodSymbol;
+        // Reduced extension calls (modelBuilder.ConfigurePrices()) resolve to the
+        // reduced symbol; normalize to the source declaration.
+        var resolved = semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol
+            as IMethodSymbol;
+        var method = resolved?.ReducedFrom ?? resolved;
         if (method == null ||
             method.MethodKind != MethodKind.Ordinary ||
             method.DeclaringSyntaxReferences.Length == 0)
@@ -375,7 +379,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return propertyName != null;
         }
 
-        propertyName = ExtractPropertyName(propertyCall);
+        propertyName = ExtractPropertyName(propertyCall, locals.SemanticModel, cancellationToken);
         if (propertyName == null)
             return false;
 
@@ -448,7 +452,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         if (propertyCall != null)
         {
-            propertyName = ExtractPropertyName(propertyCall);
+            propertyName = ExtractPropertyName(propertyCall, locals.SemanticModel, cancellationToken);
             if (propertyName == null)
                 return;
 
@@ -528,28 +532,27 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return;
         }
 
+        // modelBuilder.Ignore("...") is entity-level: an exact CLR-name match ignores
+        // that entity; anything else names a shared-type entity we cannot see.
+        // EntityTypeBuilder.Ignore("Price") is property-level and falls through.
+        if (invocation.ArgumentList.Arguments.Count == 1 &&
+            invocation.ArgumentList.Arguments[0].Expression is LiteralExpressionSyntax literal &&
+            locals.IsModelBuilderReceiver(invocation))
+        {
+            var ignored = compilationModel.FindTypeByNameExact(literal.Token.ValueText,
+                cancellationToken);
+            if (ignored != null)
+                scan.IgnoredEntities.Add(ignored);
+            return;
+        }
+
         // Property-level Ignore on a builder that is not part of this model configures nothing.
         if (!locals.IsBuilderRooted(invocation))
             return;
 
-        var propertyName = ExtractPropertyName(invocation);
+        var propertyName = ExtractPropertyName(invocation, semanticModel, cancellationToken);
         if (propertyName == null)
             return;
-
-        // modelBuilder.Ignore("Namespace.Order") is also entity-level.
-        if (locals.ConfiguredEntityType == null &&
-            invocation.ArgumentList.Arguments.Count == 1 &&
-            invocation.ArgumentList.Arguments[0].Expression is LiteralExpressionSyntax literal &&
-            FindCallInReceiverChain(invocation, "Entity") == null &&
-            FindEnclosingOwnsCall(invocation) == null)
-        {
-            var ignored = compilationModel.FindTypeByName(literal.Token.ValueText, cancellationToken);
-            if (ignored != null)
-            {
-                scan.IgnoredEntities.Add(ignored);
-                return;
-            }
-        }
 
         var context = ResolvePropertyContext(invocation, locals, cancellationToken);
         RecordConfiguration(scan, context, propertyName, configured: false);
@@ -561,6 +564,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         string propertyName,
         bool configured)
     {
+        // Configuration on a shared-type (name-only) entity touches no CLR property.
+        if (context.IsShared)
+            return;
+
         var target = configured ? scan.ConfiguredProperties : scan.IgnoredProperties;
 
         if (context.IsOwned)
@@ -949,7 +956,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         }
     }
 
-    private static string? ExtractPropertyName(InvocationExpressionSyntax propertyCall)
+    private static string? ExtractPropertyName(
+        InvocationExpressionSyntax propertyCall,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
     {
         if (propertyCall.ArgumentList.Arguments.Count == 0)
             return null;
@@ -960,14 +970,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (argument is LiteralExpressionSyntax literal)
             return literal.Token.ValueText;
 
-        // builder.Property(nameof(Order.Price))
-        if (argument is InvocationExpressionSyntax nameofInvocation &&
-            nameofInvocation.Expression is IdentifierNameSyntax nameofIdentifier &&
-            nameofIdentifier.Identifier.Text == "nameof" &&
-            nameofInvocation.ArgumentList.Arguments.Count == 1)
-        {
-            return ExtractLastMemberName(nameofInvocation.ArgumentList.Arguments[0].Expression);
-        }
+        // Compile-time constants: const string name = nameof(Order.Price),
+        // builder.Property(name), builder.Property(Names.Price), nameof(...) inline.
+        var constant = semanticModel.GetConstantValue(argument, cancellationToken);
+        if (constant.HasValue && constant.Value is string constantName)
+            return constantName;
 
         // builder.Property(e => e.Price) / builder.Property(e => (object)e.Price)
         if (argument is LambdaExpressionSyntax lambda)
@@ -1013,6 +1020,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         public INamedTypeSymbol? EntityType;
         public INamedTypeSymbol? OwnedOwner;
         public string? OwnedNavigation;
+        public bool IsShared;
         public bool IsOwned => OwnedOwner != null && OwnedNavigation != null;
     }
 
@@ -1038,6 +1046,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         public PropertyContext Context = new();
         public string? PropertyName;
         public GlobalConventionTarget ConventionTarget;
+        public bool IsShared;
     }
 
     /// <summary>
@@ -1279,23 +1288,32 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     var write = FindReachingWrite(local, position);
                     if (write is IdentifierNameSyntax identifier)
                     {
+                        // Resolve the aliased symbol at the CAPTURE position, not the
+                        // use site: a reassignment between capture and use must not
+                        // retarget the builder this local already holds.
                         return IsRooted(
                             SemanticModel.GetSymbolInfo(identifier, CancellationToken).Symbol,
-                            position, modelBuilderOnly, visiting);
+                            write.SpanStart, modelBuilderOnly, visiting);
                     }
 
-                    // A local initialized from a call is rooted only when the call's
-                    // own receiver chain is rooted (modelBuilder.Entity<Order>()),
-                    // and only for the general builder check — a ModelBuilder cannot
-                    // be produced by a fluent call.
-                    if (!modelBuilderOnly && write is InvocationExpressionSyntax call)
+                    if (write is InvocationExpressionSyntax call)
                     {
+                        // For the model-builder check, only fluent calls that return
+                        // the same ModelBuilder preserve provenance
+                        // (modelBuilder.HasDefaultSchema("sales")).
+                        if (modelBuilderOnly &&
+                            !IsModelBuilderType(
+                                SemanticModel.GetTypeInfo(call, CancellationToken).Type))
+                        {
+                            return false;
+                        }
+
                         var callRoot = ExtractRootIdentifier(call);
                         if (callRoot != null)
                         {
                             return IsRooted(
                                 SemanticModel.GetSymbolInfo(callRoot, CancellationToken).Symbol,
-                                position, modelBuilderOnly, visiting);
+                                write.SpanStart, modelBuilderOnly, visiting);
                         }
                     }
 
@@ -1305,13 +1323,21 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             }
         }
 
+        private static bool IsEfCoreNamespace(INamespaceSymbol? ns)
+        {
+            var name = ns?.ToString();
+            return name == "Microsoft.EntityFrameworkCore" ||
+                   (name != null && name.StartsWith("Microsoft.EntityFrameworkCore.",
+                       System.StringComparison.Ordinal));
+        }
+
         private static bool IsModelBuilderType(ITypeSymbol? type)
         {
             var current = type as INamedTypeSymbol;
             while (current != null)
             {
                 if (current.Name is "ModelBuilder" or "ModelConfigurationBuilder" &&
-                    current.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+                    IsEfCoreNamespace(current.ContainingNamespace))
                     return true;
 
                 current = current.BaseType;
@@ -1325,8 +1351,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var current = type as INamedTypeSymbol;
             while (current != null)
             {
+                // EF Core builders live in Microsoft.EntityFrameworkCore and
+                // Microsoft.EntityFrameworkCore.Metadata.Builders.
                 if (current.Name.EndsWith("Builder", System.StringComparison.Ordinal) &&
-                    current.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+                    IsEfCoreNamespace(current.ContainingNamespace))
                     return true;
 
                 current = current.BaseType;
@@ -1382,7 +1410,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var propertyCall = FindCallInReceiverChain(initializer, "Property");
             if (propertyCall != null)
             {
-                var propertyName = ExtractPropertyName(propertyCall);
+                var propertyName = ExtractPropertyName(propertyCall, SemanticModel, CancellationToken);
                 if (propertyName == null)
                     return LocalResolution.Unknown;
 
@@ -1404,25 +1432,33 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 var owner = ResolveOwnerEntity(ownsCall, this, CancellationToken);
                 if (ownsCall.ArgumentList.Arguments.Count >= 2)
                 {
-                    return new LocalResolution { Kind = LocalKind.Entity, EntityType = owner };
+                    return new LocalResolution
+                    {
+                        Kind = LocalKind.Entity,
+                        EntityType = owner.Type,
+                        IsShared = owner.IsShared
+                    };
                 }
 
                 return new LocalResolution
                 {
                     Kind = LocalKind.Owned,
-                    OwnedOwner = owner,
-                    OwnedNavigation = ExtractPropertyName(ownsCall)
+                    OwnedOwner = owner.Type,
+                    OwnedNavigation = ExtractPropertyName(ownsCall, SemanticModel, CancellationToken),
+                    IsShared = owner.IsShared
                 };
             }
 
             var entityCall = FindCallInReceiverChain(initializer, "Entity");
             if (entityCall != null)
             {
+                var target = ResolveEntityTypeArgument(entityCall, _compilationModel,
+                    SemanticModel, CancellationToken);
                 return new LocalResolution
                 {
                     Kind = LocalKind.Entity,
-                    EntityType = ResolveEntityTypeArgument(entityCall, _compilationModel,
-                        SemanticModel, CancellationToken)
+                    EntityType = target.Type,
+                    IsShared = target.IsShared
                 };
             }
 
@@ -1454,12 +1490,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             switch (resolution.Kind)
             {
                 case LocalKind.Entity:
-                    return new PropertyContext { EntityType = resolution.EntityType };
+                    return new PropertyContext
+                    {
+                        EntityType = resolution.EntityType,
+                        IsShared = resolution.IsShared
+                    };
                 case LocalKind.Owned:
                     return new PropertyContext
                     {
                         OwnedOwner = resolution.OwnedOwner,
-                        OwnedNavigation = resolution.OwnedNavigation
+                        OwnedNavigation = resolution.OwnedNavigation,
+                        IsShared = resolution.IsShared
                     };
                 case LocalKind.Property:
                     return resolution.Context;
@@ -1477,22 +1518,18 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         var entityCall = FindCallInReceiverChain(propertyCall, "Entity");
         if (entityCall != null)
         {
-            return new PropertyContext
-            {
-                EntityType = ResolveEntityTypeArgument(entityCall, locals.CompilationModel,
-                    locals.SemanticModel, cancellationToken)
-            };
+            var target = ResolveEntityTypeArgument(entityCall, locals.CompilationModel,
+                locals.SemanticModel, cancellationToken);
+            return new PropertyContext { EntityType = target.Type, IsShared = target.IsShared };
         }
 
         // modelBuilder.Entity<T>(b => b.Property(...)): the callback parameter targets T.
         var enclosingEntityCall = FindEnclosingEntityCall(propertyCall);
         if (enclosingEntityCall != null)
         {
-            return new PropertyContext
-            {
-                EntityType = ResolveEntityTypeArgument(enclosingEntityCall, locals.CompilationModel,
-                    locals.SemanticModel, cancellationToken)
-            };
+            var target = ResolveEntityTypeArgument(enclosingEntityCall, locals.CompilationModel,
+                locals.SemanticModel, cancellationToken);
+            return new PropertyContext { EntityType = target.Type, IsShared = target.IsShared };
         }
 
         // Inside IEntityTypeConfiguration<T>.Configure the builder targets T.
@@ -1513,10 +1550,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             FindEnclosingOwnsCall(propertyCall) == null)
         {
             var callbackOwner = ResolveOwnerEntity(ownsCall, locals, cancellationToken);
-            return new PropertyContext { EntityType = callbackOwner };
+            return new PropertyContext
+            {
+                EntityType = callbackOwner.Type,
+                IsShared = callbackOwner.IsShared
+            };
         }
 
-        var navigation = ExtractPropertyName(ownsCall);
+        var navigation = ExtractPropertyName(ownsCall, locals.SemanticModel, cancellationToken);
 
         // A nested OwnsOne inside another OwnsOne lambda targets the intermediate
         // owned type, which we cannot resolve syntactically. Recording the root
@@ -1525,8 +1566,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return new PropertyContext();
 
         var owner = ResolveOwnerEntity(ownsCall, locals, cancellationToken);
-        if (navigation != null && owner != null)
-            return new PropertyContext { OwnedOwner = owner, OwnedNavigation = navigation };
+        if (navigation != null && owner.Type != null)
+        {
+            return new PropertyContext
+            {
+                OwnedOwner = owner.Type,
+                OwnedNavigation = navigation,
+                IsShared = owner.IsShared
+            };
+        }
 
         return new PropertyContext();
     }
@@ -1553,7 +1601,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         return null;
     }
 
-    private static INamedTypeSymbol? ResolveOwnerEntity(
+    private static EntityTarget ResolveOwnerEntity(
         InvocationExpressionSyntax ownsCall,
         BuilderLocals locals,
         CancellationToken cancellationToken)
@@ -1569,7 +1617,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         {
             var resolution = locals.ResolveLocal(rootSymbol, ownsCall.SpanStart);
             if (resolution.Kind == LocalKind.Entity)
-                return resolution.EntityType;
+                return new EntityTarget(resolution.EntityType, resolution.IsShared);
         }
 
         // modelBuilder.Entity<Order>(b => b.OwnsOne(o => o.Total)): the callback
@@ -1579,7 +1627,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return ResolveEntityTypeArgument(enclosingEntityCall, locals.CompilationModel,
                 locals.SemanticModel, cancellationToken);
 
-        return locals.ConfiguredEntityType;
+        return new EntityTarget(locals.ConfiguredEntityType);
     }
 
     private static InvocationExpressionSyntax? FindEnclosingOwnsCall(SyntaxNode node)
@@ -1620,17 +1668,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         }
 
         // OwnsOne(e => e.Address): resolve the navigation property's type on the owning entity.
-        var navName = ExtractPropertyName(ownsCall);
+        var navName = ExtractPropertyName(ownsCall, locals.SemanticModel, cancellationToken);
         if (navName == null)
             return null;
 
         // order.OwnsOne(o => o.Total) where order is an entity-builder local.
         var ownerType = ResolveOwnerEntity(ownsCall, locals, cancellationToken);
 
-        if (ownerType == null)
+        if (ownerType.Type == null)
             return null;
 
-        var navProperty = FindProperty(ownerType, navName);
+        var navProperty = FindProperty(ownerType.Type, navName);
         if (navProperty?.Type is not INamedTypeSymbol navType)
             return null;
 
@@ -1655,7 +1703,24 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         return null;
     }
 
-    private static INamedTypeSymbol? ResolveEntityTypeArgument(
+    /// <summary>
+    /// The result of resolving an Entity(...) call: a CLR type, a shared-type
+    /// (name-only) entity, or nothing resolvable.
+    /// </summary>
+    private readonly struct EntityTarget
+    {
+        public EntityTarget(INamedTypeSymbol? type, bool isShared = false)
+        {
+            Type = type;
+            IsShared = isShared;
+        }
+
+        public INamedTypeSymbol? Type { get; }
+
+        public bool IsShared { get; }
+    }
+
+    private static EntityTarget ResolveEntityTypeArgument(
         InvocationExpressionSyntax entityCall,
         CompilationModel compilationModel,
         SemanticModel semanticModel,
@@ -1667,19 +1732,34 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             if (memberAccess.Name is GenericNameSyntax generic &&
                 generic.TypeArgumentList.Arguments.Count == 1)
             {
-                return ResolveTypeSyntax(generic.TypeArgumentList.Arguments[0], compilationModel,
-                    semanticModel, cancellationToken);
+                return new EntityTarget(ResolveTypeSyntax(generic.TypeArgumentList.Arguments[0],
+                    compilationModel, semanticModel, cancellationToken));
             }
 
-            // modelBuilder.Entity("Namespace.Order")
-            if (entityCall.ArgumentList.Arguments.Count > 0 &&
-                entityCall.ArgumentList.Arguments[0].Expression is LiteralExpressionSyntax literal)
+            if (entityCall.ArgumentList.Arguments.Count > 0)
             {
-                return compilationModel.FindTypeByName(literal.Token.ValueText, cancellationToken);
+                var argument = entityCall.ArgumentList.Arguments[0].Expression;
+
+                // modelBuilder.Entity(typeof(Order))
+                if (argument is TypeOfExpressionSyntax typeOf)
+                {
+                    return new EntityTarget(ResolveTypeSyntax(typeOf.Type, compilationModel,
+                        semanticModel, cancellationToken));
+                }
+
+                // modelBuilder.Entity("Namespace.Order"): EF binds a string name to a
+                // CLR type only on an exact full-name match; otherwise it is a
+                // shared-type entity whose configuration touches no CLR property.
+                if (argument is LiteralExpressionSyntax literal)
+                {
+                    var exact = compilationModel.FindTypeByNameExact(literal.Token.ValueText,
+                        cancellationToken);
+                    return new EntityTarget(exact, isShared: exact == null);
+                }
             }
         }
 
-        return null;
+        return new EntityTarget(null);
     }
 
     private static INamedTypeSymbol? ResolveTypeSyntax(
