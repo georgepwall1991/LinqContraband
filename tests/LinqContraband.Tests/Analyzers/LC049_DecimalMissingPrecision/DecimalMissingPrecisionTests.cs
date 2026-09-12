@@ -90,7 +90,7 @@ namespace Microsoft.EntityFrameworkCore
 
     public static class RelationalPropertyBuilderExtensions
     {
-        public static PropertyBuilder HasColumnType(this PropertyBuilder builder, string typeName) => builder;
+        public static PropertyBuilder HasColumnType(PropertyBuilder builder, string typeName) => builder;
     }
 }
 
@@ -159,6 +159,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
         public PropertyBuilder HasPrecision(int precision, int scale) => this;
         public PropertyBuilder HasColumnType(string typeName) => this;
         public PropertyBuilder HasConversion<TConversion>() => this;
+        public PropertyBuilder HasConversion(Type conversionType) => this;
         public PropertyBuilder HasMaxLength(int maxLength) => this;
         public PropertyBuilder IsRequired() => this;
         public PropertyBuilder HasDefaultValue(object value) => this;
@@ -7326,6 +7327,144 @@ namespace TestNamespace
         }
     }
 " + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_EntityCallDoesNotRerunAttributeConfiguration_ShouldTrigger()
+    {
+        // [EntityTypeConfiguration] runs once when the entity is first mapped;
+        // a later Entity<Order>() call does not re-apply it, so the removal wins.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>();
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasColumnType(null);
+        }
+    }
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasColumnType(""decimal(18,4)"");
+        }
+    }
+
+    [EntityTypeConfiguration(typeof(OrderConfiguration))]
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_NullConversionRemovesConfiguration_ShouldTrigger()
+    {
+        // HasConversion((Type)null) clears the conversion facet; the property
+        // falls back to the implicit decimal(18,2) mapping.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasConversion<double>();
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasConversion((Type)null);
+        }
+    }
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_BareStaticHasColumnType_ShouldNotTrigger()
+    {
+        // using static RelationalPropertyBuilderExtensions: a bare static call
+        // carries the property builder in its first argument.
+        var test = Usings + @"
+using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
+" + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            HasColumnType(modelBuilder.Entity<Order>().Property(o => o.Price), ""decimal(18,4)"");
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_ReassignedConfigurationField_ShouldTrigger()
+    {
+        // The field initializer names OrderConfiguration, but the reassignment
+        // before ApplyConfiguration is the reaching write.
+        var test = Usings + Mocks + @"
+        private IEntityTypeConfiguration<Order> _config = new OrderConfiguration();
+
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            _config = new OtherConfiguration();
+            modelBuilder.ApplyConfiguration(_config);
+        }
+    }
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class OtherConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).IsRequired();
+        }
+    }
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_SelfAssigningLocalFunction_ShouldTrigger()
+    {
+        // p = p.IsRequired() inside a local function executes at the call site;
+        // the RHS resolves the pre-call write (no precision), so Price warns.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price);
+            SelectTax();
+
+            void SelectTax()
+            {
+                p = p.IsRequired();
+            }
+        }
+    }
+" + OrderEntityMarked + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);

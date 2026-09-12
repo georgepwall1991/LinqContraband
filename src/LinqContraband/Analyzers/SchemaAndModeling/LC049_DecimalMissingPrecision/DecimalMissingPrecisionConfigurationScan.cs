@@ -44,7 +44,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     method.DeclaringSyntaxReferences.Any(r =>
                         !compilationModel.Compilation.SyntaxTrees.Contains(r.SyntaxTree)))
                 {
-                    scan.AppliesAllConfigurations = true;
+                    scan.GlobalDecimalOpaque = true;
                     break;
                 }
 
@@ -290,6 +290,18 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             if (invocation.Expression is not MemberAccessExpressionSyntax memberAccess)
             {
+                // A bare static call (using static, or a metadata-only helper)
+                // carries the builder in its first argument, not a receiver.
+                // Source-declared methods are scanned as helpers instead.
+                if (invocation.Expression is IdentifierNameSyntax staticName &&
+                    IsConfigurationMethodName(staticName.Identifier.Text) &&
+                    semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol
+                        is IMethodSymbol { IsStatic: true, DeclaringSyntaxReferences.Length: 0 })
+                {
+                    RecordConfiguredProperty(invocation, locals, scan, cancellationToken);
+                    continue;
+                }
+
                 // ConfigurePrice(modelBuilder): a bare call into a source helper.
                 FollowHelperCall(invocation, locals, compilationModel, scan,
                     semanticModel, cancellationToken);
@@ -340,12 +352,20 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                             semanticModel, cancellationToken);
                         if (mapped.Type != null)
                         {
-                            scan.IgnoredEntities.Remove(mapped.Type);
+                            // EF runs [EntityTypeConfiguration] once, when the
+                            // entity is first added to the model: a DbSet already
+                            // mapped it, so only an Ignore-removal or a first
+                            // explicit mapping re-runs the attribute.
+                            var wasIgnored = scan.IgnoredEntities.Remove(mapped.Type);
                             scan.ExplicitEntities.Add(mapped.Type);
-                            scan.ModelEntities.Add(mapped.Type);
+                            var firstMapping = scan.ModelEntities.Add(mapped.Type);
+                            if (!wasIgnored && !firstMapping)
+                            {
+                                FollowCallbackArguments(invocation, locals, compilationModel,
+                                    scan, semanticModel, cancellationToken);
+                                break;
+                            }
 
-                            // Recreating the entity re-runs its
-                            // [EntityTypeConfiguration] at this call.
                             foreach (var attribute in mapped.Type.GetAttributes())
                             {
                                 var attributeClass = attribute.AttributeClass;
@@ -1181,6 +1201,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         return type?.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore.Metadata";
     }
 
+    private static bool IsConfigurationMethodName(string name)
+    {
+        return name is "HasPrecision" or "HasColumnType" or "HasConversion" or
+            "HavePrecision" or "HaveColumnType" or "HaveConversion" or
+            "SetPrecision" or "SetScale" or "SetColumnType";
+    }
+
     private static void RecordConfiguredProperty(
         InvocationExpressionSyntax invocation,
         BuilderLocals locals,
@@ -1191,7 +1218,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         // the property stays mapped but loses that facet's configuration.
         var removesConfiguration = RemovesConfigurationValue(invocation, locals.SemanticModel,
             cancellationToken);
-        var methodName = (invocation.Expression as MemberAccessExpressionSyntax)?.Name.Identifier.Text;
+        var methodName = (invocation.Expression as MemberAccessExpressionSyntax)?.Name.Identifier.Text ??
+                         (invocation.Expression as IdentifierNameSyntax)?.Identifier.Text;
         var facets = methodName switch
         {
             // HasPrecision(18, 4) sets both facets; the single-argument overload
@@ -1254,13 +1282,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         if (!locals.IsBuilderRooted(invocation))
         {
-            // Static extension calls (RelationalPropertyBuilderExtensions.HasColumnType(
-            //     b.Entity<Order>().Property(x => x.Price), "decimal(18,4)")) carry the
-            // builder in the first argument, not the receiver chain. The argument may
-            // be an inline Property call or a property-builder local.
+            // Static calls (RelationalPropertyBuilderExtensions.HasColumnType(
+            //     b.Entity<Order>().Property(x => x.Price), "decimal(18,4)") or a
+            // using-static bare call) carry the builder in the first argument,
+            // not the receiver chain. The argument may be an inline Property call
+            // or a property-builder local.
             if (invocation.ArgumentList.Arguments.Count == 0 ||
                 locals.SemanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol
-                    is not IMethodSymbol { IsExtensionMethod: true, IsStatic: true })
+                    is not IMethodSymbol { IsStatic: true })
             {
                 return;
             }
@@ -1390,7 +1419,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 }
 
                 if (parameterName is "typeName" or "precision" or "scale" or "columnType" or
-                    "providerType" or "storeType" or "conversion" or "converter")
+                    "providerType" or "storeType" or "conversion" or "converter" or
+                    "conversionType" or "providerClrType")
                     return true;
 
                 // SetColumnType(string? value) and friends name the nullable
@@ -2478,15 +2508,23 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             }
             else if (member is IFieldSymbol or IPropertySymbol)
             {
-                var syntax = member.DeclaringSyntaxReferences.Length > 0
-                    ? member.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken)
-                    : null;
-                initializer = syntax switch
+                // A field or property reassigned before the call
+                // (_config = new OtherConfig(); ApplyConfiguration(_config))
+                // resolves to the reaching write, not the declaration
+                // initializer.
+                initializer = locals.FindReachingWrite(member, invocation.SpanStart);
+                if (initializer == null)
                 {
-                    VariableDeclaratorSyntax declarator => declarator.Initializer?.Value,
-                    PropertyDeclarationSyntax property => property.Initializer?.Value,
-                    _ => null
-                };
+                    var syntax = member.DeclaringSyntaxReferences.Length > 0
+                        ? member.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken)
+                        : null;
+                    initializer = syntax switch
+                    {
+                        VariableDeclaratorSyntax declarator => declarator.Initializer?.Value,
+                        PropertyDeclarationSyntax property => property.Initializer?.Value,
+                        _ => null
+                    };
+                }
             }
 
             if (initializer != null &&
@@ -2777,7 +2815,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         private readonly SyntaxNode _scope;
         private readonly CompilationModel _compilationModel;
         private readonly ConfigurationScan _scan;
-        private readonly List<(ISymbol Symbol, int Position, ExpressionSyntax Right)> _assignments = new();
+        private readonly List<(ISymbol Symbol, int Position, ExpressionSyntax Right, int ResolutionPosition)> _assignments = new();
         private readonly HashSet<SyntaxNode> _executedLambdas = new();
         private readonly HashSet<ISymbol> _executedLocalFunctions = new(SymbolEqualityComparer.Default);
         public BuilderLocals(
@@ -2891,12 +2929,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         .Select(call => call.SpanStart)
                         .ToList();
                     foreach (var callSite in callSites)
-                        _assignments.Add((symbol, callSite, assignment.Right));
+                        _assignments.Add((symbol, callSite, assignment.Right, callSite));
 
                     continue;
                 }
 
-                _assignments.Add((symbol, assignment.Right.SpanStart, assignment.Right));
+                _assignments.Add((symbol, assignment.Right.SpanStart, assignment.Right,
+                    assignment.Right.SpanStart));
             }
         }
 
@@ -3053,9 +3092,21 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         }
         public ExpressionSyntax? FindReachingWrite(ISymbol local, int position)
         {
+            return FindReachingWriteEx(local, position).Write;
+        }
+
+        /// <summary>
+        /// The reaching write plus the position its right-hand side should be
+        /// resolved against. A write hoisted to a call site resolves its RHS
+        /// against the pre-call state, so a self-assignment (p = p.IsRequired())
+        /// cannot select itself.
+        /// </summary>
+        public (ExpressionSyntax? Write, int ResolutionPosition) FindReachingWriteEx(
+            ISymbol local, int position)
+        {
             ExpressionSyntax? best = null;
             var bestPosition = -1;
-
+            var bestResolution = -1;
             foreach (var syntaxRef in local.DeclaringSyntaxReferences)
             {
                 var declared = syntaxRef.GetSyntax(CancellationToken);
@@ -3068,7 +3119,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 {
                     best = forEach.Expression;
                     bestPosition = forEach.Expression.SpanStart;
-                    continue;
+                    bestResolution = bestPosition;
                 }
 
                 if (declared is VariableDeclaratorSyntax declarator &&
@@ -3078,10 +3129,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 {
                     best = initializer;
                     bestPosition = initializer.SpanStart;
+                    bestResolution = bestPosition;
                 }
             }
 
-            foreach (var (symbol, writePosition, right) in _assignments)
+            foreach (var (symbol, writePosition, right, resolutionPosition) in _assignments)
             {
                 if (writePosition >= position || writePosition <= bestPosition)
                     continue;
@@ -3090,6 +3142,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 {
                     best = right;
                     bestPosition = writePosition;
+                    bestResolution = resolutionPosition;
                 }
             }
 
@@ -3105,10 +3158,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 var bound = _scope.Span.Contains(position) ? EnclosingCallSite : position;
                 var enclosingWrite = EnclosingLocals.FindReachingWrite(local, bound);
                 if (enclosingWrite != null && enclosingWrite.SpanStart > bestPosition)
+                {
                     best = enclosingWrite;
+                    bestResolution = bound;
+                }
             }
 
-            return best;
+            return (best, bestResolution);
         }
 
         /// <summary>
@@ -3400,7 +3456,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             if (symbol is not ILocalSymbol local || !visiting.Add(local))
                 return LocalResolution.NotTracked;
 
-            var write = FindReachingWrite(local, position);
+            var (write, resolutionPosition) = FindReachingWriteEx(local, position);
             if (write == null)
                 return LocalResolution.NotTracked;
 
@@ -3429,7 +3485,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             {
                 var target = SemanticModel.GetSymbolInfo(identifier, CancellationToken).Symbol;
                 if (target is ILocalSymbol)
-                    return ResolveLocal(target, write.SpanStart, visiting);
+                    return ResolveLocal(target, resolutionPosition, visiting);
 
                 // var target = order — a helper parameter bound to an entity
                 // builder keeps its context through the alias.
