@@ -137,8 +137,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             cancellationToken.ThrowIfCancellationRequested();
             var entity = queue.Dequeue();
 
-            // An ignored or [NotMapped] owner never materializes its owned navigations.
-            if (scan.IgnoredEntities.Contains(entity) || HasNotMappedAttribute(entity)) continue;
+            // An ignored or [NotMapped] owner never materializes its owned navigations —
+            // unless an explicit Entity<T>() call maps it anyway (fluent wins).
+            if (scan.IgnoredEntities.Contains(entity) ||
+                (HasNotMappedAttribute(entity) && !scan.ExplicitEntities.Contains(entity)))
+                continue;
 
             // Walk the base chain: inherited navigations are mapped too.
             var seenNavigations = new HashSet<string>(System.StringComparer.Ordinal);
@@ -571,6 +574,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
     private static string[] AttributeSuppliedFacets(IPropertySymbol property)
     {
+        List<string>? facets = null;
         foreach (var attribute in property.GetAttributes())
         {
             var attributeClass = attribute.AttributeClass;
@@ -580,20 +584,27 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             var ns = attributeClass.ContainingNamespace?.ToString();
 
             if (name == "PrecisionAttribute" && ns == "Microsoft.EntityFrameworkCore")
-                return new[] { "precision", "scale" };
+            {
+                // [Precision(18)] supplies precision only; the two-argument
+                // constructor supplies scale too.
+                (facets ??= new List<string>()).Add("precision");
+                if (attribute.ConstructorArguments.Length >= 2)
+                    facets.Add("scale");
+            }
 
             if (name == "ColumnAttribute" && ns == "System.ComponentModel.DataAnnotations.Schema")
             {
                 foreach (var named in attribute.NamedArguments)
                 {
                     if (named.Key == "TypeName")
-                        return new[] { "columntype" };
+                        (facets ??= new List<string>()).Add("columntype");
                 }
             }
         }
 
-        return System.Array.Empty<string>();
+        return facets?.ToArray() ?? System.Array.Empty<string>();
     }
+
 
 
     private static bool IsConfiguredOrIgnored(ConfigurationScan scan, INamedTypeSymbol entityType, string propertyName)
@@ -794,10 +805,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
         public bool GlobalDecimalConfigured { get; set; }
 
-        // Recursion stack for source helper methods: (method, entity context). A
-        // helper may be scanned once per context, so shared helpers called for
-        // different entities each record their configuration.
-        public HashSet<(IMethodSymbol, INamedTypeSymbol?)> VisitingHelpers { get; } =
+        // Recursion stack for source helper methods and stored callback lambdas:
+        // (symbol, entity context). A helper may be scanned once per context, so
+        // shared helpers called for different entities each record their
+        // configuration.
+        public HashSet<(ISymbol, INamedTypeSymbol?)> VisitingHelpers { get; } =
             new(HelperKeyComparer.Instance);
 
         public bool GlobalNullableDecimalConfigured { get; set; }
@@ -832,19 +844,18 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             usages.Add((owner, navigation));
         }
     }
-
     private sealed class HelperKeyComparer
-        : IEqualityComparer<(IMethodSymbol, INamedTypeSymbol?)>
+        : IEqualityComparer<(ISymbol, INamedTypeSymbol?)>
     {
         public static readonly HelperKeyComparer Instance = new();
 
-        public bool Equals((IMethodSymbol, INamedTypeSymbol?) x, (IMethodSymbol, INamedTypeSymbol?) y)
+        public bool Equals((ISymbol, INamedTypeSymbol?) x, (ISymbol, INamedTypeSymbol?) y)
         {
             return SymbolEqualityComparer.Default.Equals(x.Item1, y.Item1) &&
                    SymbolEqualityComparer.Default.Equals(x.Item2, y.Item2);
         }
 
-        public int GetHashCode((IMethodSymbol, INamedTypeSymbol?) obj)
+        public int GetHashCode((ISymbol, INamedTypeSymbol?) obj)
         {
             return (SymbolEqualityComparer.Default.GetHashCode(obj.Item1),
                     obj.Item2 == null ? 0 : SymbolEqualityComparer.Default.GetHashCode(obj.Item2))

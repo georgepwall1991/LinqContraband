@@ -36,11 +36,36 @@ namespace Microsoft.EntityFrameworkCore
     public enum EntityState { Detached, Unchanged }
     public class IndexAttribute : System.Attribute {}
     public class DbSet<T> where T : class {}
-    public class ModelBuilder {}
+    public class ModelBuilder
+    {
+        public Microsoft.EntityFrameworkCore.Metadata.Builders.EntityTypeBuilder<T> Entity<T>() where T : class
+            => new Microsoft.EntityFrameworkCore.Metadata.Builders.EntityTypeBuilder<T>();
+    }
     public static class EntityFrameworkQueryableExtensions
     {
         public static System.Collections.Generic.List<T> ToListAsync<T>(
             this System.Linq.IQueryable<T> source) => null;
+    }
+}
+namespace Microsoft.EntityFrameworkCore.Metadata
+{
+    public interface IMutableProperty
+    {
+        void SetPrecision(int? precision);
+        void SetScale(int? scale);
+    }
+}
+namespace Microsoft.EntityFrameworkCore.Metadata.Builders
+{
+    public class EntityTypeBuilder<T> where T : class
+    {
+        public PropertyBuilder Property<TProperty>(
+            System.Linq.Expressions.Expression<System.Func<T, TProperty>> expression)
+            => new PropertyBuilder();
+    }
+    public class PropertyBuilder
+    {
+        public Microsoft.EntityFrameworkCore.Metadata.IMutableProperty Metadata => null;
     }
 }
 namespace System.ComponentModel.DataAnnotations
@@ -605,6 +630,51 @@ namespace TestNamespace
         };
 
         await testObj.RunAsync();
+    }
+
+    [Fact]
+    public async Task Fixer_ShouldNotOfferFix_WhenPrecisionAttributeAlreadyPresent()
+    {
+        // LC049 fires because fluent configuration removed the attribute's
+        // facets; adding a second [Precision] would produce CS0579.
+        var source = @"
+using Microsoft.EntityFrameworkCore;
+namespace TestNamespace
+{
+    public class MyDbContext : DbContext
+    {
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price);
+            p.Metadata.SetPrecision(null);
+            p.Metadata.SetScale(null);
+        }
+    }
+    public class Order
+    {
+        public int Id { get; set; }
+        [Precision(18, 4)]
+        public decimal Price { get; set; }
+    }
+}
+" + Mocks;
+
+        var (document, diagnostics) = await CreateDocumentWithDiagnosticsAsync(source);
+        Assert.NotEmpty(diagnostics);
+
+        var fixer = new LinqContraband.Analyzers.LC049_DecimalMissingPrecision.DecimalMissingPrecisionFixer();
+        var actions = new List<CodeAction>();
+        var context = new CodeFixContext(
+            document,
+            diagnostics[0].Location.SourceSpan,
+            ImmutableArray.Create(diagnostics[0]),
+            (action, _) => actions.Add(action),
+            CancellationToken.None);
+
+        await fixer.RegisterCodeFixesAsync(context);
+        Assert.Empty(actions);
     }
 
     private sealed class TestDiagnosticProvider : FixAllContext.DiagnosticProvider

@@ -41,6 +41,17 @@ public sealed class DecimalMissingPrecisionFixer : CodeFixProvider
         var propertyDecl = token.Parent.AncestorsAndSelf().OfType<PropertyDeclarationSyntax>().FirstOrDefault();
         if (propertyDecl == null) return;
 
+        // LC049 can fire on a property that already carries [Precision] when
+        // fluent configuration removed its facets; adding a second attribute
+        // produces CS0579 (the attribute disallows duplicates).
+        foreach (var attribute in propertyDecl.AttributeLists.SelectMany(l => l.Attributes))
+        {
+            var name = attribute.Name.ToString();
+            if (name.EndsWith("Precision", StringComparison.Ordinal) ||
+                name.EndsWith("PrecisionAttribute", StringComparison.Ordinal))
+                return;
+        }
+
         context.RegisterCodeFix(
             CodeAction.Create(
                 "Add [Precision(18, 2)] attribute",

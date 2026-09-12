@@ -36,6 +36,7 @@ namespace Microsoft.EntityFrameworkCore
 
     public class PrecisionAttribute : Attribute
     {
+        public PrecisionAttribute(int precision) {}
         public PrecisionAttribute(int precision, int scale) {}
     }
     public class OwnedAttribute : Attribute {}
@@ -151,6 +152,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
 
     public class PropertyBuilder
     {
+        public PropertyBuilder HasPrecision(int precision) => this;
         public PropertyBuilder HasPrecision(int precision, int scale) => this;
         public PropertyBuilder HasColumnType(string typeName) => this;
         public PropertyBuilder HasConversion<TConversion>() => this;
@@ -5360,5 +5362,139 @@ namespace NsB
 
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
+
+    [Fact]
+    public async Task TestInnocent_StoredCallbackRunsAtCallSite_ShouldNotTrigger()
+    {
+        // The stored lambda ignores Price, but EF runs it inside Entity<Order>(cb)
+        // — after the earlier Property() call, so the ignore wins and no warning.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            Action<EntityTypeBuilder<Order>> ignore = e => e.Ignore(""Price"");
+            modelBuilder.Entity<Order>().Property(o => o.Price);
+            modelBuilder.Entity<Order>(ignore);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ColumnAttributePlusPrecisionAttribute_ShouldNotTrigger()
+    {
+        // HasColumnType(null) removes only the column-type facet; the surviving
+        // [Precision] still configures the property.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasColumnType(null);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        [Column(TypeName = ""decimal(18,4)"")]
+        [Precision(18, 4)]
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_SingleArgPrecisionRemoved_ShouldTrigger()
+    {
+        // HasPrecision(18) supplies precision only; SetPrecision(null) removes it.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price);
+            p.HasPrecision(18);
+            p.Metadata.SetPrecision(null);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_SingleArgPrecisionAttributeRemoved_ShouldTrigger()
+    {
+        // [Precision(18)] supplies precision only; SetPrecision(null) defeats it.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price);
+            p.Metadata.SetPrecision(null);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        [Precision(18)]
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_NotMappedOwnerExplicitEntityOwnedDecimal_ShouldTrigger()
+    {
+        // Entity<Order>() maps the [NotMapped] owner; its [Owned] navigation's
+        // unconfigured decimal warns.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>();
+        }
+    }
+
+    [NotMapped]
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    [Owned]
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 
 }

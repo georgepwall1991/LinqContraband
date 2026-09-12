@@ -735,6 +735,44 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             if (expression is not (IdentifierNameSyntax or MemberAccessExpressionSyntax))
                 continue;
 
+            var context = ResolveCallbackContext(invocation, locals, cancellationToken);
+
+            // A lambda stored in a local (var cb = e => ...; Entity<Order>(cb))
+            // executes inside this call: scan its body now, with the call's
+            // context bound to the lambda's parameter.
+            if (semanticModel.GetSymbolInfo(expression, cancellationToken).Symbol
+                    is ILocalSymbol callbackLocal &&
+                FindStoredLambda(callbackLocal, locals, invocation.SpanStart, cancellationToken)
+                    is { } storedLambda)
+            {
+                var lambdaKey = ((ISymbol)callbackLocal.OriginalDefinition, context.EntityType);
+                if (!scan.VisitingHelpers.Add(lambdaKey))
+                    continue;
+
+                try
+                {
+                    var parameterEntities = new Dictionary<ISymbol, PropertyContext>(
+                        SymbolEqualityComparer.Default);
+                    foreach (var parameter in storedLambda.DescendantNodesAndSelf()
+                                 .OfType<ParameterSyntax>())
+                    {
+                        if (semanticModel.GetDeclaredSymbol(parameter, cancellationToken)
+                                is { } parameterSymbol)
+                            parameterEntities[parameterSymbol] = context;
+                    }
+
+                    ProcessConfigurationSyntax(storedLambda, compilationModel, context, scan,
+                        cancellationToken, parameterEntities: parameterEntities,
+                        dispatchType: locals.DispatchType);
+                }
+                finally
+                {
+                    scan.VisitingHelpers.Remove(lambdaKey);
+                }
+
+                continue;
+            }
+
             if (semanticModel.GetSymbolInfo(expression, cancellationToken).Symbol
                     is not IMethodSymbol callback ||
                 callback.DeclaringSyntaxReferences.Length == 0)
@@ -742,7 +780,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 continue;
             }
 
-            var context = ResolveCallbackContext(invocation, locals, cancellationToken);
             var key = (callback.OriginalDefinition, context.EntityType);
             if (!scan.VisitingHelpers.Add(key))
                 continue;
@@ -762,6 +799,25 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 scan.VisitingHelpers.Remove(key);
             }
         }
+    }
+
+    private static LambdaExpressionSyntax? FindStoredLambda(
+        ILocalSymbol local,
+        BuilderLocals locals,
+        int position,
+        CancellationToken cancellationToken)
+    {
+        foreach (var syntaxRef in local.DeclaringSyntaxReferences)
+        {
+            if (syntaxRef.GetSyntax(cancellationToken) is VariableDeclaratorSyntax declarator &&
+                declarator.Initializer?.Value is LambdaExpressionSyntax lambda &&
+                declarator.SpanStart < position)
+            {
+                return lambda;
+            }
+        }
+
+        return null;
     }
 
     private static PropertyContext ResolveCallbackContext(
@@ -925,11 +981,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         // the property stays mapped but loses that facet's configuration.
         var removesConfiguration = RemovesConfigurationValue(invocation, locals.SemanticModel,
             cancellationToken);
-        var facets = (invocation.Expression as MemberAccessExpressionSyntax)?.Name.Identifier.Text
-            switch
+        var methodName = (invocation.Expression as MemberAccessExpressionSyntax)?.Name.Identifier.Text;
+        var facets = methodName switch
         {
-            // HasPrecision sets both facets; clearing one leaves the other.
-            "HasPrecision" or "HavePrecision" => new[] { "precision", "scale" },
+            // HasPrecision(18, 4) sets both facets; the single-argument overload
+            // sets precision only.
+            "HasPrecision" or "HavePrecision" =>
+                invocation.ArgumentList.Arguments.Count >= 2
+                    ? new[] { "precision", "scale" }
+                    : new[] { "precision" },
             "SetPrecision" => new[] { "precision" },
             "SetScale" => new[] { "scale" },
             "HasColumnType" or "SetColumnType" or "HaveColumnType" => new[] { "columntype" },
@@ -2360,7 +2420,18 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 if (declarator.Initializer?.Value is LambdaExpressionSyntax lambda &&
                     SemanticModel.GetDeclaredSymbol(declarator, cancellationToken) is { } local &&
                     referencedLocals.Contains(local))
+                {
+                    // A lambda passed to Entity/OwnsOne/OwnsMany runs inside that
+                    // call: it is scanned at the call site, not at declaration.
+                    if (FindLambdaUse(local) is { } use &&
+                        use.Parent is ArgumentSyntax { Parent: ArgumentListSyntax
+                        { Parent: InvocationExpressionSyntax useCall } } &&
+                        useCall.Expression is MemberAccessExpressionSyntax useAccess &&
+                        useAccess.Name.Identifier.Text is "Entity" or "OwnsOne" or "OwnsMany")
+                        continue;
+
                     _executedLambdas.Add(lambda);
+                }
             }
 
             // Every lambda that is not a local initializer is conservatively live:
@@ -2595,6 +2666,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             switch (symbol)
             {
                 case IParameterSymbol parameter:
+                    // A parameter bound by the supplying call site (a stored
+                    // callback lambda scanned at Entity<T>(cb)) is rooted by
+                    // construction — the call's rootedness was already checked.
+                    if (ParameterEntities?.ContainsKey(parameter) == true)
+                        return true;
+
                     // A lambda parameter is rooted only when the call that supplies
                     // it is itself rooted — new ModelBuilder().Entity<Order>(b => ...)
                     // gives b a builder of an unrelated model.
