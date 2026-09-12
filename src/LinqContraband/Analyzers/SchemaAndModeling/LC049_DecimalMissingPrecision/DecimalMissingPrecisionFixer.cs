@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Composition;
 using System.Linq;
@@ -145,7 +147,51 @@ public sealed class DecimalMissingPrecisionFixer : CodeFixProvider
             }
         }
 
+        // Extension invocations: a queryable.ToListAsync() bound to another
+        // library's extension becomes ambiguous once EF Core's is imported.
+        var invokedExtensionNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        {
+            if (invocation.Expression is not MemberAccessExpressionSyntax access)
+                continue;
+
+            if (semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol
+                    is IMethodSymbol { MethodKind: MethodKind.ReducedExtension } method &&
+                method.ContainingNamespace?.ToString() != "Microsoft.EntityFrameworkCore")
+            {
+                invokedExtensionNames.Add(access.Name.Identifier.Text);
+            }
+        }
+
+        if (invokedExtensionNames.Count > 0 &&
+            EfCoreExtensionMethodNames(compilation).Overlaps(invokedExtensionNames))
+            return true;
+
         return false;
+    }
+
+    private static HashSet<string> EfCoreExtensionMethodNames(Compilation compilation)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var efNamespace = compilation.GlobalNamespace.GetNamespaceMembers()
+            .FirstOrDefault(n => n.Name == "Microsoft")
+            ?.GetNamespaceMembers().FirstOrDefault(n => n.Name == "EntityFrameworkCore");
+        if (efNamespace == null)
+            return names;
+
+        foreach (var type in efNamespace.GetTypeMembers())
+        {
+            if (!type.IsStatic)
+                continue;
+
+            foreach (var member in type.GetMembers())
+            {
+                if (member is IMethodSymbol { IsExtensionMethod: true } method)
+                    names.Add(method.Name);
+            }
+        }
+
+        return names;
     }
 
     private static AttributeListSyntax BuildPrecisionAttributeList()

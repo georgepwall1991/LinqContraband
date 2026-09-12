@@ -648,6 +648,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         public HashSet<(INamedTypeSymbol, INamedTypeSymbol?)> ScannedConfigTypes { get; } =
             new(ConfigTypeKeyComparer.Instance);
 
+        // Recursion guard for call-site configuration scans: a configuration that
+        // applies itself (directly or through a helper) must not recurse forever.
+        // Unlike ScannedConfigTypes this is removed after the scan, so a repeated
+        // ApplyConfiguration executes Configure again at each call site.
+        public HashSet<(INamedTypeSymbol, INamedTypeSymbol?)> ScanningConfigs { get; } =
+            new(ConfigTypeKeyComparer.Instance);
+
 
         // configurationBuilder.IgnoreAny<T>() removes the CLR type from convention
         // mapping; no implicit column exists to warn about.

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -238,11 +239,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             semanticModel, cancellationToken, parameterEntities, unrootedParameters,
             dispatchType, enclosingLocals, enclosingCallSite);
 
-        // EF evaluates fluent receivers before the outer call: a.Ignore(x).Property(y)
-        // runs Ignore first. Sort by (start, length) so nested calls process first.
+        // EF evaluates fluent receivers before the outer call and executes
+        // configuration callbacks during it: a.Ignore(x).Property(y) runs Ignore
+        // first, and OwnsOne(n, cb).Property(p) runs cb before Property. Sort by
+        // (start, length); an invocation nested inside another call's argument
+        // list inherits that call's span (bumped) so callbacks sort immediately
+        // after the call that runs them and before anything chained after it.
         var invocations = syntax.DescendantNodes().OfType<InvocationExpressionSyntax>()
-            .OrderBy(i => i.SpanStart)
-            .ThenBy(i => i.Span.Length);
+            .OrderBy(i => EvaluationOrderKey(i).Start)
+            .ThenBy(i => EvaluationOrderKey(i).Length);
         foreach (var invocation in invocations)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -340,6 +345,31 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     break;
             }
         }
+    }
+
+    /// <summary>
+    /// The position an invocation executes at: its own span, unless it sits inside
+    /// another call's argument list — a callback runs while that call executes, so
+    /// it inherits the enclosing call's span with a bump per nesting level.
+    /// </summary>
+    private static (int Start, int Length) EvaluationOrderKey(InvocationExpressionSyntax invocation)
+    {
+        var start = invocation.SpanStart;
+        var length = invocation.Span.Length;
+
+        for (var node = (SyntaxNode)invocation; node.Parent != null; node = node.Parent)
+        {
+            if (node.Parent is not InvocationExpressionSyntax parent)
+                continue;
+
+            if (parent.ArgumentList.Span.Contains(node.Span))
+            {
+                start = parent.SpanStart;
+                length = parent.Span.Length + 1;
+            }
+        }
+
+        return (start, length);
     }
 
     /// <summary>
@@ -861,7 +891,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         // Property() call, which scopes it to that property.
         if (IsModelMetadataReceiver(invocation, locals, cancellationToken))
         {
-            var metadataProperty = FindCallInReceiverChain(invocation, "Property");
+            var metadataProperty = FindCallInReceiverChain(invocation, "Property") ??
+                                   FindCallInReceiverChain(invocation, "FindProperty");
             if (metadataProperty != null &&
                 ExtractPropertyName(metadataProperty, locals.SemanticModel, cancellationToken) is { } metadataName)
             {
@@ -974,10 +1005,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         scan.GlobalNullableDecimalConfigured = true;
                     return;
                 case LocalKind.Property:
-                    propertyName = resolution.PropertyName;
-                    if (propertyName == null)
+                    if (resolution.PropertyName == null)
                         return;
-
+                    propertyName = resolution.PropertyName;
                     context = resolution.Context;
                     break;
                 default:
@@ -1008,7 +1038,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var ignored = ResolveTypeSyntax(generic.TypeArgumentList.Arguments[0], compilationModel,
                 semanticModel, cancellationToken);
             if (ignored != null)
+            {
                 scan.IgnoredEntities.Add(ignored);
+                ClearEntityConfiguration(scan, ignored);
+            }
             return;
         }
 
@@ -1022,7 +1055,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var ignored = ResolveTypeSyntax(typeOf.Type, compilationModel, semanticModel,
                 cancellationToken);
             if (ignored != null)
+            {
                 scan.IgnoredEntities.Add(ignored);
+                ClearEntityConfiguration(scan, ignored);
+            }
             return;
         }
 
@@ -1040,7 +1076,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var ignored = compilationModel.FindTypeByNameExact(literal.Token.ValueText,
                 cancellationToken);
             if (ignored != null)
+            {
                 scan.IgnoredEntities.Add(ignored);
+                ClearEntityConfiguration(scan, ignored);
+            }
             return;
         }
 
@@ -1054,6 +1093,37 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         var context = ResolvePropertyContext(invocation, locals, cancellationToken);
         RecordConfiguration(scan, context, propertyName, configured: false);
+    }
+
+    /// <summary>
+    /// modelBuilder.Ignore&lt;T&gt;() drops the entity type from the model; every
+    /// fluent configuration recorded for it dies with the entity. A later
+    /// Entity&lt;T&gt;() recreates the type fresh, so stale precision must not
+    /// survive the removal.
+    /// </summary>
+    private static void ClearEntityConfiguration(ConfigurationScan scan, INamedTypeSymbol entity)
+    {
+        var prefix = entity.ToDisplayString() + "|";
+
+        RemoveKeysWithPrefix(scan.ConfiguredProperties, prefix);
+        RemoveKeysWithPrefix(scan.IgnoredProperties, prefix);
+        RemoveKeysWithPrefix(scan.IncludedProperties, prefix);
+    }
+
+    private static void RemoveKeysWithPrefix(HashSet<string> keys, string prefix)
+    {
+        List<string>? stale = null;
+        foreach (var key in keys)
+        {
+            if (key.StartsWith(prefix, StringComparison.Ordinal))
+                (stale ??= new List<string>()).Add(key);
+        }
+
+        if (stale == null)
+            return;
+
+        foreach (var key in stale)
+            keys.Remove(key);
     }
 
     private static void RecordConfiguration(
@@ -1264,11 +1334,22 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (configInterface == null)
             return;
 
-        if (!scan.ScannedConfigTypes.Add((configType, entityFilter)))
+        // Record for the deferred pass, then execute at the call site: a repeated
+        // ApplyConfiguration runs Configure again (EF re-executes it), so the
+        // recursion guard — not the dedup set — gates re-entry.
+        scan.ScannedConfigTypes.Add((configType, entityFilter));
+        if (!scan.ScanningConfigs.Add((configType, entityFilter)))
             return;
 
-        ScanConfigurationType(configType, configInterface, compilationModel, scan,
-            cancellationToken, entityFilter);
+        try
+        {
+            ScanConfigurationType(configType, configInterface, compilationModel, scan,
+                cancellationToken, entityFilter);
+        }
+        finally
+        {
+            scan.ScanningConfigs.Remove((configType, entityFilter));
+        }
     }
 
     private static void RecordApplyConfigurationsFromAssembly(
@@ -1283,31 +1364,115 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (!locals.IsModelBuilderReceiver(invocation))
             return;
 
+        // EF applies the discovered configurations at the call site, so scan them
+        // in order: a later Entity<T>().Property(...) remaps what they ignored.
+        var appliedBefore = scan.AppliedConfigTypes.Count;
+        var assembliesBefore = new HashSet<IAssemblySymbol>(scan.AppliedAssemblies,
+            SymbolEqualityComparer.Default);
+        var filteredBefore = scan.FilteredAssemblies.Count;
+
         if (invocation.ArgumentList.Arguments.Count == 0)
         {
             scan.AppliedAssemblies.Add(compilationModel.Compilation.Assembly);
-            return;
         }
-
-        var assemblyArgument = invocation.ArgumentList.Arguments[0].Expression;
-
-        // A predicate filters which configurations apply.
-        //   ApplyConfigurationsFromAssembly(asm, t => t == typeof(OtherConfig))
-        if (invocation.ArgumentList.Arguments.Count >= 2)
+        else
         {
-            var predicate = invocation.ArgumentList.Arguments[1].Expression;
-            if (!TryEvaluatePredicate(predicate, assemblyArgument,
-                compilationModel, scan, semanticModel, cancellationToken))
+            var assemblyArgument = invocation.ArgumentList.Arguments[0].Expression;
+
+            // A predicate filters which configurations apply.
+            //   ApplyConfigurationsFromAssembly(asm, t => t == typeof(OtherConfig))
+            if (invocation.ArgumentList.Arguments.Count >= 2)
             {
-                // Unanalyzable predicate: assume everything in the assembly applies.
+                var predicate = invocation.ArgumentList.Arguments[1].Expression;
+                if (!TryEvaluatePredicate(predicate, assemblyArgument,
+                    compilationModel, scan, semanticModel, cancellationToken))
+                {
+                    // Unanalyzable predicate: assume everything in the assembly applies.
+                    AddAssemblyArgument(assemblyArgument, compilationModel, scan, semanticModel,
+                        cancellationToken);
+                }
+            }
+            else
+            {
                 AddAssemblyArgument(assemblyArgument, compilationModel, scan, semanticModel,
                     cancellationToken);
             }
-
-            return;
         }
 
-        AddAssemblyArgument(assemblyArgument, compilationModel, scan, semanticModel, cancellationToken);
+        ApplyAssemblyConfigurationsAtCallSite(compilationModel, scan, appliedBefore,
+            assembliesBefore, filteredBefore, cancellationToken);
+    }
+
+    private static void ApplyAssemblyConfigurationsAtCallSite(
+        CompilationModel compilationModel,
+        ConfigurationScan scan,
+        int appliedBefore,
+        HashSet<IAssemblySymbol> assembliesBefore,
+        int filteredBefore,
+        CancellationToken cancellationToken)
+    {
+        var configInterface =
+            compilationModel.Compilation.GetTypeByMetadataName("Microsoft.EntityFrameworkCore.IEntityTypeConfiguration`1");
+        if (configInterface == null)
+            return;
+
+        // Predicate-selected types recorded during this call.
+        for (var index = appliedBefore; index < scan.AppliedConfigTypes.Count; index++)
+        {
+            var (config, entity) = scan.AppliedConfigTypes[index];
+            ApplyConfigurationAtCallSite(config, entity, compilationModel, scan,
+                cancellationToken);
+        }
+
+        // Newly applied assemblies (unfiltered): every instantiable configuration
+        // in them runs now.
+        var newAssemblies = new List<IAssemblySymbol>();
+        foreach (var assembly in scan.AppliedAssemblies)
+        {
+            if (!assembliesBefore.Contains(assembly))
+                newAssemblies.Add(assembly);
+        }
+
+        // Newly filtered assemblies: everything except the exclusions runs now.
+        var newFiltered = new List<(IAssemblySymbol Assembly, List<INamedTypeSymbol> Excluded)>();
+        for (var index = filteredBefore; index < scan.FilteredAssemblies.Count; index++)
+            newFiltered.Add(scan.FilteredAssemblies[index]);
+
+        if (newAssemblies.Count == 0 && newFiltered.Count == 0)
+            return;
+
+        foreach (var type in compilationModel.GetAllTypes(cancellationToken))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var applies = false;
+            foreach (var assembly in newAssemblies)
+            {
+                if (SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, assembly))
+                {
+                    applies = true;
+                    break;
+                }
+            }
+
+            if (!applies)
+            {
+                foreach (var (assembly, excluded) in newFiltered)
+                {
+                    if (SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, assembly) &&
+                        !excluded.Contains(type))
+                    {
+                        applies = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!applies || !IsInstantiableConfiguration(type))
+                continue;
+
+            ApplyConfigurationAtCallSite(type, null, compilationModel, scan, cancellationToken);
+        }
     }
 
     private static bool TryEvaluatePredicate(

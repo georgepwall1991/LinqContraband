@@ -97,11 +97,11 @@ namespace Microsoft.EntityFrameworkCore.Metadata
         System.Collections.Generic.IEnumerable<IMutableEntityType> GetEntityTypes();
         IMutableEntityType FindEntityType(Type type);
     }
-
     public interface IMutableEntityType
     {
         System.Collections.Generic.IEnumerable<IMutableProperty> GetProperties();
         IMutableProperty Property(string name);
+        IMutableProperty FindProperty(string name);
     }
 
     public interface IMutableProperty
@@ -127,6 +127,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
     {
         public PropertyBuilder Property(string name) => new PropertyBuilder();
         public EntityTypeBuilder Ignore(string name) => this;
+        public Microsoft.EntityFrameworkCore.Metadata.IMutableEntityType Metadata => null;
     }
 
     public class EntityTypeBuilder<T> : EntityTypeBuilder where T : class
@@ -4537,6 +4538,156 @@ namespace NsB
     {
         public int Id { get; set; }
         public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_CallbackIgnoreThenChainedProperty_ShouldTrigger()
+    {
+        // EF runs the OwnsOne callback during the call, then the chained Property()
+        // remaps Price — the property ends mapped without precision.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>()
+                .OwnsOne(o => o.Total, _ => modelBuilder.Entity<Order>().Ignore(o => o.Price))
+                .Property(o => o.Price);
+        }
+    }
+
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_MetadataFindPropertyScoped_ShouldNotTrigger()
+    {
+        // Metadata.FindProperty(""Price"").SetPrecision scopes to Price; unrelated
+        // decimals still warn.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Metadata.FindProperty(""Price"").SetPrecision(18);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+        public decimal {|LC049:Total|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_EntityRecreatedAfterIgnore_ShouldTrigger()
+    {
+        // Ignore<Order>() drops the entity and its fluent configuration; the later
+        // Entity<Order>() recreates it without the earlier precision.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+            modelBuilder.Ignore<Order>();
+            modelBuilder.Entity<Order>();
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_AssemblyConfigIgnoreThenRemap_ShouldTrigger()
+    {
+        // ApplyConfigurationsFromAssembly runs the configuration's Ignore at the
+        // call site; the later Property() remaps Price without precision.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfigurationsFromAssembly(typeof(MyDbContext).Assembly);
+            modelBuilder.Entity<Order>().Property(o => o.Price);
+        }
+    }
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Ignore(o => o.Price);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_RepeatedApplyConfiguration_ShouldNotTrigger()
+    {
+        // A second ApplyConfiguration re-executes Configure: the re-applied Ignore
+        // wins over the intervening Property() remap.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfiguration(new OrderConfiguration());
+            modelBuilder.Entity<Order>().Property(o => o.Price);
+            modelBuilder.ApplyConfiguration(new OrderConfiguration());
+        }
+    }
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Ignore(o => o.Price);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
     }
 }";
 

@@ -37,6 +37,11 @@ namespace Microsoft.EntityFrameworkCore
     public class IndexAttribute : System.Attribute {}
     public class DbSet<T> where T : class {}
     public class ModelBuilder {}
+    public static class EntityFrameworkQueryableExtensions
+    {
+        public static System.Collections.Generic.List<T> ToListAsync<T>(
+            this System.Linq.IQueryable<T> source) => null;
+    }
 }
 namespace System.ComponentModel.DataAnnotations
 {
@@ -365,6 +370,43 @@ namespace TestNamespace
         Assert.DoesNotContain("using Microsoft.EntityFrameworkCore;", fixedText);
         Assert.Contains("Microsoft.EntityFrameworkCore.Precision", fixedText);
     }
+    [Fact]
+    public async Task Fixer_ShouldKeepQualifiedAttribute_WhenExtensionMethodCollides()
+    {
+        // query.ToListAsync() binds OtherLib's extension; importing EF Core would
+        // make it ambiguous with EntityFrameworkQueryableExtensions.ToListAsync.
+        var source = @"
+using OtherLib;
+namespace OtherLib
+{
+    public static class OtherQueryableExtensions
+    {
+        public static System.Collections.Generic.List<T> ToListAsync<T>(
+            this System.Linq.IQueryable<T> source) => null;
+    }
+}
+namespace TestNamespace
+{
+    public class MyDbContext : Microsoft.EntityFrameworkCore.DbContext
+    {
+        public Microsoft.EntityFrameworkCore.DbSet<Order> Orders { get; set; }
+
+        public object Load(System.Linq.IQueryable<Order> query) => query.ToListAsync();
+    }
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}
+" + Mocks;
+
+        var fixedText = await ApplySingleFixAsync(source);
+
+        Assert.DoesNotContain("using Microsoft.EntityFrameworkCore;", fixedText);
+        Assert.Contains("Microsoft.EntityFrameworkCore.Precision", fixedText);
+    }
+
 
     [Fact]
     public async Task FixAll_BatchFixer_ShouldFixMultipleDecimals()
