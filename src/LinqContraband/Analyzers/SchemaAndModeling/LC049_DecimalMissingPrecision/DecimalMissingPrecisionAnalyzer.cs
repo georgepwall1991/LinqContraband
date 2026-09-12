@@ -468,8 +468,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         if (!IsTypeInModel(scan, declaringType, dbSetEntities))
             return false;
 
-        // Any DbSet entity deriving from the declaring type shares the mapped property.
-        foreach (var entity in dbSetEntities)
+        // Any mapped entity deriving from the declaring type shares the mapped
+        // property — DbSet members and types mapped via Entity<T>() alike.
+        foreach (var entity in dbSetEntities.Concat(scan.ExplicitEntities))
         {
             if (SymbolEqualityComparer.Default.Equals(entity, declaringType))
                 continue;
@@ -496,7 +497,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         INamedTypeSymbol type,
         HashSet<INamedTypeSymbol> dbSetEntities)
     {
-        if (dbSetEntities.Contains(type) || scan.OwnedEntities.Contains(type))
+        if (dbSetEntities.Contains(type) || scan.OwnedEntities.Contains(type) ||
+            scan.ExplicitEntities.Contains(type))
             return true;
 
         // Any configuration recorded against the type proves EF mapped it.
@@ -704,6 +706,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         public HashSet<INamedTypeSymbol> OwnedEntities { get; } =
             new(SymbolEqualityComparer.Default);
 
+
+        // Per-facet configuration (key|facet): HasColumnType(null) removes only
+        // the column-type facet, leaving a recorded HasPrecision intact.
+        public HashSet<string> ConfiguredFacets { get; } =
+            new(System.StringComparer.Ordinal);
         public HashSet<INamedTypeSymbol> IgnoredEntities { get; } =
             new(SymbolEqualityComparer.Default);
 

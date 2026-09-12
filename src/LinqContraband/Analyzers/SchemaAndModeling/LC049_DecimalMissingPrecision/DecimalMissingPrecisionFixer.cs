@@ -153,14 +153,14 @@ public sealed class DecimalMissingPrecisionFixer : CodeFixProvider
             }
         }
 
-        // Extension invocations: a queryable.ToListAsync() bound to another
-        // library's extension becomes ambiguous once EF Core's is imported.
+        // Extension references: a queryable.ToListAsync() invocation or a method
+        // group (Func<...> f = query.ToListAsync) bound to another library's
+        // extension becomes ambiguous once EF Core's is imported.
         var invokedExtensionNames = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var invocation in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        foreach (var member in root.DescendantNodes()
+                     .Where(n => n is MemberAccessExpressionSyntax or MemberBindingExpressionSyntax))
         {
-            // query.ToListAsync() and query?.ToListAsync() both bind extensions;
-            // the conditional form uses a MemberBindingExpressionSyntax.
-            var invokedName = invocation.Expression switch
+            var invokedName = member switch
             {
                 MemberAccessExpressionSyntax access => access.Name.Identifier.Text,
                 MemberBindingExpressionSyntax binding => binding.Name.Identifier.Text,
@@ -169,7 +169,7 @@ public sealed class DecimalMissingPrecisionFixer : CodeFixProvider
             if (invokedName == null)
                 continue;
 
-            if (semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol
+            if (semanticModel.GetSymbolInfo(member, cancellationToken).Symbol
                     is IMethodSymbol { MethodKind: MethodKind.ReducedExtension } method &&
                 method.ContainingNamespace?.ToString() != "Microsoft.EntityFrameworkCore")
             {

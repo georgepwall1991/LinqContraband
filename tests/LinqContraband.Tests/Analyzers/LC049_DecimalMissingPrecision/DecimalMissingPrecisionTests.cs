@@ -5001,4 +5001,90 @@ namespace NsB
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestInnocent_NullPrecisionKeepsColumnType_ShouldNotTrigger()
+    {
+        // SetPrecision(null) removes only the precision facet; the column type
+        // still maps the property explicitly.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price);
+            p.Metadata.SetPrecision(18);
+            p.Metadata.SetColumnType(""decimal(18,4)"");
+            p.Metadata.SetPrecision(null);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_NullPrecisionRemovesConfiguration_ShouldTrigger()
+    {
+        // SetPrecision(null) after SetPrecision(18) leaves the property on the
+        // implicit decimal(18,2) mapping.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price);
+            p.Metadata.SetPrecision(18);
+            p.Metadata.SetPrecision(null);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_SharedPropertyConfiguredOnExplicitDerived_ShouldNotTrigger()
+    {
+        // The shared base property is configured through a derived entity mapped
+        // via Entity<T>() — no DbSet — so the DbSet sibling must not warn.
+        var test = Usings + Mocks + @"
+        public DbSet<SpecialOrder> SpecialOrders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>();
+            modelBuilder.Entity<DerivedOrder>().Property(""Price"").HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class DerivedOrder : Order
+    {
+    }
+
+    public class SpecialOrder : Order
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }
