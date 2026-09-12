@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Linq;
 using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -70,12 +71,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
         if (scan.HasGlobalDecimalConfiguration) return;
 
-        ExpandOwnedEntities(entityTypes, scan.OwnedEntities, context.CancellationToken);
+        ExpandOwnedEntities(entityTypes, scan, context.CancellationToken);
 
         foreach (var entityType in entityTypes)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
-            CheckEntityForMissingPrecision(entityType, scan, context);
+            if (scan.IgnoredEntities.Contains(entityType)) continue;
+            CheckEntityForMissingPrecision(entityType, entityTypes, scan, context);
         }
     }
 
@@ -99,7 +101,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
     private static void ExpandOwnedEntities(
         HashSet<INamedTypeSymbol> entityTypes,
-        HashSet<INamedTypeSymbol> ownedEntities,
+        ConfigurationScan scan,
         System.Threading.CancellationToken cancellationToken)
     {
         // Owned types contribute columns to the owner's table, so their decimals need precision too.
@@ -112,14 +114,39 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             foreach (var member in entity.GetMembers())
             {
                 if (member is not IPropertySymbol property ||
+                    property.IsStatic ||
+                    property.DeclaredAccessibility != Accessibility.Public ||
                     property.Type is not INamedTypeSymbol propertyType)
                     continue;
 
-                if (!IsOwnedType(propertyType, ownedEntities)) continue;
-                if (entityTypes.Add(propertyType))
-                    queue.Enqueue(propertyType);
+                // A [NotMapped] or Ignore()'d navigation never materializes the owned mapping.
+                if (HasNotMappedAttribute(property) ||
+                    scan.IgnoredProperties.Contains(GetPropertyKey(entity, property.Name)))
+                    continue;
+
+                var ownedType = ResolveOwnedElementType(propertyType);
+                if (ownedType == null || !IsOwnedType(ownedType, scan.OwnedEntities)) continue;
+
+                scan.AddOwnedUsage(ownedType, entity, property.Name);
+                if (entityTypes.Add(ownedType))
+                    queue.Enqueue(ownedType);
             }
         }
+    }
+
+    private static INamedTypeSymbol? ResolveOwnedElementType(INamedTypeSymbol propertyType)
+    {
+        // OwnsMany navigations are collections; the owned type is the element type.
+        if (propertyType.IsGenericType)
+        {
+            var enumerable = propertyType.AllInterfaces.FirstOrDefault(
+                i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T);
+            if (enumerable?.TypeArguments.Length == 1 &&
+                enumerable.TypeArguments[0] is INamedTypeSymbol elementType)
+                return elementType;
+        }
+
+        return propertyType;
     }
 
     private static bool IsOwnedType(INamedTypeSymbol type, HashSet<INamedTypeSymbol> ownedEntities)
@@ -139,24 +166,68 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
     private static void CheckEntityForMissingPrecision(
         INamedTypeSymbol entityType,
+        HashSet<INamedTypeSymbol> dbSetEntities,
         ConfigurationScan scan,
         SymbolAnalysisContext context)
     {
-        foreach (var member in entityType.GetMembers())
+        var isOwned = scan.OwnedUsages.ContainsKey(entityType);
+        var isDbSetEntity = dbSetEntities.Contains(entityType);
+        var seen = new HashSet<string>(System.StringComparer.Ordinal);
+
+        var current = entityType;
+        while (current != null && current.SpecialType != SpecialType.System_Object)
         {
-            if (member is not IPropertySymbol property) continue;
-            if (property.IsStatic || property.IsIndexer || property.SetMethod == null) continue;
-            if (!IsDecimal(property.Type)) continue;
-            if (HasPrecisionSuppressingAttribute(property)) continue;
-            if (scan.IgnoredProperties.Contains(GetPropertyKey(entityType, property.Name))) continue;
-            if (scan.ConfiguredProperties.Contains(GetPropertyKey(entityType, property.Name))) continue;
-            if (scan.AmbiguousConfiguredNames.Contains(property.Name)) continue;
+            foreach (var member in current.GetMembers())
+            {
+                if (member is not IPropertySymbol property) continue;
+                if (!seen.Add(property.Name)) continue;
+                if (property.IsStatic || property.IsIndexer || property.SetMethod == null) continue;
+                if (property.DeclaredAccessibility != Accessibility.Public) continue;
+                if (!IsDecimal(property.Type)) continue;
+                if (HasPrecisionSuppressingAttribute(property)) continue;
+                if (scan.AmbiguousConfiguredNames.Contains(property.Name)) continue;
 
-            var location = property.Locations.Length > 0 ? property.Locations[0] : null;
-            if (location == null || !location.IsInSource) continue;
+                var configured = false;
+                if (isDbSetEntity)
+                {
+                    var key = GetPropertyKey(entityType, property.Name);
+                    configured = scan.IgnoredProperties.Contains(key) || scan.ConfiguredProperties.Contains(key);
+                }
 
-            context.ReportDiagnostic(Diagnostic.Create(Rule, location, property.Name, entityType.Name));
+                if (!configured && isOwned)
+                    configured = IsOwnedPropertyConfigured(entityType, property.Name, scan);
+
+                if (configured) continue;
+
+                var location = property.Locations.Length > 0 ? property.Locations[0] : null;
+                if (location == null || !location.IsInSource) continue;
+
+                context.ReportDiagnostic(Diagnostic.Create(Rule, location, property.Name, entityType.Name));
+            }
+
+            current = current.BaseType;
         }
+    }
+
+    private static bool IsOwnedPropertyConfigured(
+        INamedTypeSymbol ownedType,
+        string propertyName,
+        ConfigurationScan scan)
+    {
+        // Each owned navigation produces a separate EF mapping; the property is only
+        // fully configured when every usage configures it.
+        if (!scan.OwnedUsages.TryGetValue(ownedType, out var usages) || usages.Count == 0)
+            return false;
+
+        foreach (var (owner, navigation) in usages)
+        {
+            var key = GetOwnedPropertyKey(owner, navigation, propertyName);
+            if (!scan.ConfiguredProperties.Contains(key) &&
+                !scan.IgnoredProperties.Contains(key))
+                return false;
+        }
+
+        return true;
     }
 
     private static bool IsDecimal(ITypeSymbol type)
@@ -198,14 +269,35 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
+    private static bool HasNotMappedAttribute(IPropertySymbol property)
+    {
+        foreach (var attribute in property.GetAttributes())
+        {
+            var attributeClass = attribute.AttributeClass;
+            if (attributeClass?.Name == "NotMappedAttribute" &&
+                attributeClass.ContainingNamespace?.ToString() == "System.ComponentModel.DataAnnotations.Schema")
+                return true;
+        }
+
+        return false;
+    }
+
     private static string GetPropertyKey(INamedTypeSymbol entityType, string propertyName)
     {
         return entityType.ToDisplayString() + "|" + propertyName;
     }
 
+    private static string GetOwnedPropertyKey(INamedTypeSymbol ownerType, string navigationName, string propertyName)
+    {
+        return ownerType.ToDisplayString() + "|" + navigationName + "|" + propertyName;
+    }
+
     private sealed class ConfigurationScan
     {
         public HashSet<INamedTypeSymbol> OwnedEntities { get; } =
+            new(SymbolEqualityComparer.Default);
+
+        public HashSet<INamedTypeSymbol> IgnoredEntities { get; } =
             new(SymbolEqualityComparer.Default);
 
         public HashSet<string> ConfiguredProperties { get; } =
@@ -217,6 +309,20 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         public HashSet<string> AmbiguousConfiguredNames { get; } =
             new(System.StringComparer.Ordinal);
 
+        public Dictionary<INamedTypeSymbol, List<(INamedTypeSymbol Owner, string Navigation)>> OwnedUsages { get; } =
+            new(SymbolEqualityComparer.Default);
+
         public bool HasGlobalDecimalConfiguration { get; set; }
+
+        public void AddOwnedUsage(INamedTypeSymbol ownedType, INamedTypeSymbol owner, string navigation)
+        {
+            if (!OwnedUsages.TryGetValue(ownedType, out var usages))
+            {
+                usages = new List<(INamedTypeSymbol, string)>();
+                OwnedUsages[ownedType] = usages;
+            }
+
+            usages.Add((owner, navigation));
+        }
     }
 }

@@ -15,7 +15,7 @@ The implicit `decimal(18,2)` mapping silently truncates values with more than tw
 
 ## Typical fix
 
-Add `[Precision(precision, scale)]` to the property, or configure `HasPrecision(precision, scale)` / `HasColumnType("decimal(p,s)")` in `OnModelCreating` or an `IEntityTypeConfiguration<T>`. The code fix inserts `[Precision(18, 2)]` — EF Core's implicit default — so the mapping becomes explicit without changing the generated column type or requiring a migration. Adjust the scale to the domain requirement (money often wants 4, measurements may want more).
+Add `[Precision(precision, scale)]` to the property, or configure `HasPrecision(precision, scale)` / `HasColumnType("decimal(p,s)")` in `OnModelCreating` or an `IEntityTypeConfiguration<T>`. The code fix inserts `[Precision(18, 2)]` — EF Core's implicit default on SQL Server — so the mapping becomes explicit. **Provider caveat:** on providers whose default decimal mapping is unconstrained (e.g. Npgsql's `numeric`), applying the fix changes the column type and requires a migration; choose the precision your domain needs rather than accepting the default blindly.
 
 ## Safe shapes
 
@@ -23,19 +23,21 @@ LC049 does not report when precision is established by any of:
 
 - `[Precision(p, s)]` on the property
 - `[Column(TypeName = "...")]` on the property
-- `[NotMapped]` on the property, or `Ignore(...)` in fluent configuration
-- `Property(e => e.X).HasPrecision(...)`, `.HasColumnType(...)`, or `.HasConversion<...>()` in `OnModelCreating`, `ConfigureConventions`, or an `IEntityTypeConfiguration<T>`
-- `modelBuilder.Properties<decimal>().HavePrecision(...)` / `HaveColumnType(...)`, or the same in `ConfigureConventions`
+- `[NotMapped]` on the property or navigation, or `Ignore(...)` in fluent configuration
+- `Property(e => e.X).HasPrecision(...)`, `.HasColumnType(...)`, or `.HasConversion<...>()` in `OnModelCreating`, `ConfigureConventions`, or an `IEntityTypeConfiguration<T>` (including explicit interface implementations)
+- `modelBuilder.Properties<decimal>().HavePrecision(...)` / `HaveColumnType(...)` / `HaveConversion<...>()`, or the same in `ConfigureConventions` — including conventions inherited from a base `DbContext`
+- `modelBuilder.Ignore<T>()` removes the entity from the model entirely
 - String-based configuration (`Property("Price")`, `Entity("Namespace.Order")`) and `nameof` property references
-- Single-assignment builder locals (`var order = modelBuilder.Entity<Order>(); order.Property(...)`)
-- Owned types configured through `OwnsOne`/`OwnsMany` lambdas
+- Single-assignment builder locals for both entity builders (`var order = modelBuilder.Entity<Order>(); order.Property(...)`) and property builders (`var price = ...Property(...); price.HasPrecision(...)`)
+- Owned types configured through `OwnsOne`/`OwnsMany` lambdas or fluent chains (`OwnsOne(o => o.Total).Property(t => t.Value)`), tracked per navigation so configuring `Subtotal.Amount` does not mask an unconfigured `Tax.Amount`
+- `decimal?`, `System.Decimal`, and `Nullable<decimal>` spellings in `Properties<T>()` conventions
 
-Non-`decimal` properties, static properties, get-only properties, and types not exposed through `DbSet` or owned navigation are never flagged.
+Non-`decimal` properties, static properties, non-public properties, get-only properties, and types not exposed through `DbSet` or owned navigation are never flagged. Inherited entity properties are checked against the concrete entity's configuration.
 
 ## Non-goals
 
 - Nested `OwnsOne`/`OwnsMany` chains deeper than one level are not resolved; configuration inside them suppresses by property name rather than reporting.
-- A `HasPrecision` on a *different* entity's same-named property does not suppress the diagnostic — configuration is matched per entity.
+- A `HasPrecision` on a *different* entity's same-named property does not suppress the diagnostic — configuration is matched per entity and per owned navigation.
 - The rule does not judge whether `decimal(18,2)` is the *right* precision, only that the choice is explicit.
 
 ## Samples
