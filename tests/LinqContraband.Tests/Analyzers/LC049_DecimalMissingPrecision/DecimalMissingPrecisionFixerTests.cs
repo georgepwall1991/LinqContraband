@@ -33,6 +33,7 @@ namespace Microsoft.EntityFrameworkCore
         public void Dispose() {}
         protected virtual void OnModelCreating(ModelBuilder modelBuilder) {}
     }
+    public enum EntityState { Detached, Unchanged }
     public class DbSet<T> where T : class {}
     public class ModelBuilder {}
 }
@@ -298,6 +299,40 @@ namespace TestNamespace
 
         return (document, ordered);
     }
+
+    [Fact]
+    public async Task Fixer_ShouldKeepQualifiedAttribute_WhenImportWouldAmbiguate()
+    {
+        // A domain EntityState collides with Microsoft.EntityFrameworkCore.EntityState;
+        // adding the EF import would break the existing binding, so the attribute
+        // stays fully qualified.
+        var source = @"
+using Contracts;
+namespace Contracts
+{
+    public enum EntityState { Draft, Active }
+}
+namespace TestNamespace
+{
+    public class MyDbContext : Microsoft.EntityFrameworkCore.DbContext
+    {
+        public Microsoft.EntityFrameworkCore.DbSet<Order> Orders { get; set; }
+    }
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+        public EntityState State { get; set; }
+    }
+}
+" + Mocks;
+
+        var fixedText = await ApplySingleFixAsync(source);
+
+        Assert.DoesNotContain("using Microsoft.EntityFrameworkCore;", fixedText);
+        Assert.Contains("Microsoft.EntityFrameworkCore.Precision", fixedText);
+    }
+
     [Fact]
     public async Task FixAll_BatchFixer_ShouldFixMultipleDecimals()
     {

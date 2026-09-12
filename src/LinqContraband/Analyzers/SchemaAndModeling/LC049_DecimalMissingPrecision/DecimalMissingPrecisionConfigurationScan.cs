@@ -296,6 +296,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 case "HaveConversion":
                 case "SetPrecision":
                 case "SetScale":
+                case "SetColumnType":
                     RecordConfiguredProperty(invocation, locals, scan, cancellationToken);
                     break;
 
@@ -462,13 +463,27 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             }
             else
             {
-                var receiverEntity = GetEntityTypeOfBuilder(receiverAccess.Expression, locals,
-                    cancellationToken);
-                if (receiverEntity != null)
+                // An owned-navigation builder receiver (b.Entity<Order>()
+                //     .OwnsOne(o => o.Total).ConfigureMoney()) carries its owned
+                // context into the extension helper.
+                var receiverContext = ResolveArgumentBuilderContext(receiverAccess.Expression,
+                    locals, cancellationToken);
+                if (receiverContext != null)
                 {
                     parameterEntities ??= new Dictionary<ISymbol, PropertyContext>(
                         SymbolEqualityComparer.Default);
-                    parameterEntities[parameters[0]] = new PropertyContext { EntityType = receiverEntity };
+                    parameterEntities[parameters[0]] = receiverContext;
+                }
+                else
+                {
+                    var receiverEntity = GetEntityTypeOfBuilder(receiverAccess.Expression, locals,
+                        cancellationToken);
+                    if (receiverEntity != null)
+                    {
+                        parameterEntities ??= new Dictionary<ISymbol, PropertyContext>(
+                            SymbolEqualityComparer.Default);
+                        parameterEntities[parameters[0]] = new PropertyContext { EntityType = receiverEntity };
+                    }
                 }
             }
         }
@@ -797,6 +812,23 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         return null;
     }
 
+    /// <summary>
+    /// Whether the receiver is EF model metadata (IMutableProperty, IMutableEntityType)
+    /// rather than a fluent builder — precision setters on metadata configure the model.
+    /// </summary>
+    private static bool IsModelMetadataReceiver(
+        InvocationExpressionSyntax invocation,
+        BuilderLocals locals,
+        CancellationToken cancellationToken)
+    {
+        if (invocation.Expression is not MemberAccessExpressionSyntax access)
+            return false;
+
+        var type = locals.SemanticModel.GetTypeInfo(access.Expression, cancellationToken).Type;
+        // Exact namespace: Metadata.Builders holds the fluent builders.
+        return type?.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore.Metadata";
+    }
+
     private static void RecordConfiguredProperty(
         InvocationExpressionSyntax invocation,
         BuilderLocals locals,
@@ -805,6 +837,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     {
         // Configuration on a builder that is not rooted at the model being built
         // (new ModelBuilder(), a field, an unrelated parameter) configures nothing here.
+        // Precision set on model metadata (b.Model.GetEntityTypes() iteration with
+        // p.SetPrecision(18)/SetScale(4)/SetColumnType on IMutableProperty) configures
+        // the model's decimals globally.
+        if (IsModelMetadataReceiver(invocation, locals, cancellationToken))
+        {
+            scan.GlobalDecimalConfigured = true;
+            return;
+        }
+
         if (!locals.IsBuilderRooted(invocation))
         {
             // Static extension calls (RelationalPropertyBuilderExtensions.HasColumnType(
@@ -1400,6 +1441,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     continue;
                 case MemberAccessExpressionSyntax memberAccess:
                     current = memberAccess.Expression;
+                    continue;
+                case ParenthesizedExpressionSyntax parenthesized:
+                    current = parenthesized.Expression;
                     continue;
                 default:
                     return null;
@@ -2306,6 +2350,24 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         BuilderLocals locals,
         CancellationToken cancellationToken)
     {
+        // An inline builder expression (ConfigureMoney(b.Entity<Order>()
+        //     .OwnsOne(o => o.Total))) carries its own context before the root.
+        if (expression is InvocationExpressionSyntax call)
+        {
+            var ownsCall = FindCallInReceiverChain(call, "OwnsOne")
+                ?? FindCallInReceiverChain(call, "OwnsMany");
+            if (ownsCall != null)
+                return ResolveOwnedContext(ownsCall, ownsCall, locals, cancellationToken);
+
+            var entityCall = FindCallInReceiverChain(call, "Entity");
+            if (entityCall != null)
+            {
+                var target = ResolveEntityTypeArgument(entityCall, locals.CompilationModel,
+                    locals.SemanticModel, cancellationToken);
+                return new PropertyContext { EntityType = target.Type, IsShared = target.IsShared };
+            }
+        }
+
         var root = ExtractRootIdentifier(expression);
         if (root == null)
             return null;
@@ -2607,6 +2669,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     continue;
                 case InvocationExpressionSyntax invocation:
                     current = invocation.Expression;
+                    continue;
+                case ParenthesizedExpressionSyntax parenthesized:
+                    current = parenthesized.Expression;
                     continue;
                 case IdentifierNameSyntax identifier:
                     return identifier;

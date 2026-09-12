@@ -77,6 +77,18 @@ public sealed class DecimalMissingPrecisionFixer : CodeFixProvider
         }
 
         editor.ReplaceNode(propertyDecl, newProperty);
+
+        // Adding the EF Core import can make existing names ambiguous (a domain
+        // EntityState collides with Microsoft.EntityFrameworkCore.EntityState).
+        // Keep the qualified attribute when the import would change bindings.
+        var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
+        var importsEf = root?.DescendantNodes().OfType<UsingDirectiveSyntax>()
+            .Any(u => u.Name?.ToString() == "Microsoft.EntityFrameworkCore") == true;
+        if (!importsEf && await WouldIntroduceAmbiguity(document, cancellationToken).ConfigureAwait(false))
+        {
+            return editor.GetChangedDocument();
+        }
+
         editor.EnsureUsing("Microsoft.EntityFrameworkCore");
 
         // Reduce the Simplifier annotation so the attribute renders as [Precision(18, 2)]
@@ -84,6 +96,40 @@ public sealed class DecimalMissingPrecisionFixer : CodeFixProvider
         // PrecisionAttribute would otherwise break the reference.
         var changed = editor.GetChangedDocument();
         return await Simplifier.ReduceAsync(changed, cancellationToken: cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Whether importing Microsoft.EntityFrameworkCore would make an existing
+    /// type-bound identifier ambiguous with an EF Core type of the same name.
+    /// </summary>
+    private static async Task<bool> WouldIntroduceAmbiguity(
+        Document document,
+        CancellationToken cancellationToken)
+    {
+        var semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+        var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
+        var compilation = await document.Project.GetCompilationAsync(cancellationToken).ConfigureAwait(false);
+        if (semanticModel == null || root == null || compilation == null)
+            return true;
+
+        foreach (var identifier in root.DescendantNodes().OfType<IdentifierNameSyntax>())
+        {
+            if (identifier.Parent is MemberAccessExpressionSyntax memberAccess &&
+                memberAccess.Name == identifier)
+                continue;
+
+            var bound = semanticModel.GetSymbolInfo(identifier, cancellationToken).Symbol
+                as INamedTypeSymbol;
+            if (bound == null)
+                continue;
+
+            var efType = compilation.GetTypeByMetadataName(
+                "Microsoft.EntityFrameworkCore." + identifier.Identifier.Text);
+            if (efType != null && !SymbolEqualityComparer.Default.Equals(bound, efType))
+                return true;
+        }
+
+        return false;
     }
 
     private static AttributeListSyntax BuildPrecisionAttributeList()

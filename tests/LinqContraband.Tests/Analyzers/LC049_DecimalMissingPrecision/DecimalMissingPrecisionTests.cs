@@ -74,6 +74,7 @@ namespace Microsoft.EntityFrameworkCore
         public void ApplyConfiguration<T>() where T : class {}
         public void ApplyConfigurationsFromAssembly(System.Reflection.Assembly assembly) {}
         public void ApplyConfigurationsFromAssembly(System.Reflection.Assembly assembly, Func<Type, bool> predicate) {}
+        public Microsoft.EntityFrameworkCore.Metadata.IMutableModel Model => null;
     }
 
     public class ModelConfigurationBuilder
@@ -86,6 +87,26 @@ namespace Microsoft.EntityFrameworkCore
     public static class RelationalPropertyBuilderExtensions
     {
         public static PropertyBuilder HasColumnType(this PropertyBuilder builder, string typeName) => builder;
+    }
+}
+
+namespace Microsoft.EntityFrameworkCore.Metadata
+{
+    public interface IMutableModel
+    {
+        System.Collections.Generic.IEnumerable<IMutableEntityType> GetEntityTypes();
+    }
+
+    public interface IMutableEntityType
+    {
+        System.Collections.Generic.IEnumerable<IMutableProperty> GetProperties();
+    }
+
+    public interface IMutableProperty
+    {
+        void SetPrecision(int? precision);
+        void SetScale(int? scale);
+        void SetColumnType(string columnType);
     }
 }
 
@@ -4133,6 +4154,86 @@ namespace NsB
     {
         public decimal Amount { get; set; }
     }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_InlineOwnedBuilderHelperArgument_ShouldNotTrigger()
+    {
+        // ConfigureMoney(b.Entity<Order>().OwnsOne(o => o.Total)) carries the owned
+        // context into the helper; only Total.Amount is configured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            ConfigureMoney(modelBuilder.Entity<Order>().OwnsOne(o => o.Total));
+        }
+
+        private static void ConfigureMoney(OwnedNavigationBuilder<Order, Money> builder)
+        {
+            builder.Property(m => m.Amount).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+        public Money Tax { get; set; }
+    }
+
+    [Owned]
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_MetadataSetters_ShouldNotTrigger()
+    {
+        // Iterating model metadata and calling SetPrecision/SetScale configures
+        // decimal properties globally.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var property in entityType.GetProperties())
+                {
+                    property.SetPrecision(18);
+                    property.SetScale(4);
+                }
+            }
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ParenthesizedReceiver_ShouldNotTrigger()
+    {
+        // (b.Entity<Order>()).Property(...) roots at the same builder.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            (modelBuilder.Entity<Order>()).Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
