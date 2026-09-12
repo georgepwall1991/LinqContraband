@@ -7,6 +7,9 @@
         <IsPackable>false</IsPackable>
         <LangVersion>latestmajor</LangVersion>
         <NoWarn>$(NoWarn);CS0618</NoWarn>
+        <!-- Test sources embed large inline C# snippets per rule; the default 16MB
+             user-string heap is exhausted. Emit string literals in the data section. -->
+        <Features>$(Features);experimental-data-section-string-literals</Features>
     </PropertyGroup>
 
     <ItemGroup>

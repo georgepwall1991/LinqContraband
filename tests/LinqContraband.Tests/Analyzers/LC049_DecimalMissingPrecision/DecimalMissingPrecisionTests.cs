@@ -109,6 +109,50 @@ namespace TestNamespace
     }
 }";
 
+    private const string OrderEntity = @"
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+";
+
+    private const string OrderEntityMarked = @"
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+";
+
+    private const string MoneyEntity = @"
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
+";
+
+    private const string MoneyEntityMarked = @"
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+";
+
+    private const string MoneyValueEntity = @"
+    public class Money
+    {
+        public decimal Value { get; set; }
+    }
+";
+
+    private const string MoneyValueEntityMarked = @"
+    public class Money
+    {
+        public decimal {|LC049:Value|} { get; set; }
+    }
+";
+
     [Fact]
     public async Task TestCrime_DecimalPropertyNoConfig_ShouldTriggerLC049()
     {
@@ -116,11 +160,7 @@ namespace TestNamespace
         public DbSet<Order> Orders { get; set; }
     }
 
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal {|LC049:Price|} { get; set; }
-    }
+" + OrderEntityMarked + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -246,11 +286,7 @@ namespace TestNamespace
         }
     }
 
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal Price { get; set; }
-    }
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -268,11 +304,7 @@ namespace TestNamespace
         }
     }
 
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal Price { get; set; }
-    }
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -290,11 +322,7 @@ namespace TestNamespace
         }
     }
 
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal Price { get; set; }
-    }
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -334,11 +362,7 @@ namespace TestNamespace
         }
     }
 
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal Price { get; set; }
-    }
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -351,11 +375,7 @@ namespace TestNamespace
         public DbSet<Order> Orders { get; set; }
     }
 
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal Price { get; set; }
-    }
+" + OrderEntity + @"
 
     public class OrderConfiguration : IEntityTypeConfiguration<Order>
     {
@@ -407,11 +427,7 @@ namespace TestNamespace
         }
     }
 
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal Price { get; set; }
-    }
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -432,11 +448,7 @@ namespace TestNamespace
         }
     }
 
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal Price { get; set; }
-    }
+" + OrderEntity + @"
 
     public class Other
     {
@@ -460,11 +472,7 @@ namespace TestNamespace
         }
     }
 
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal Price { get; set; }
-    }
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -482,11 +490,7 @@ namespace TestNamespace
         }
     }
 
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal Price { get; set; }
-    }
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -600,11 +604,7 @@ namespace TestNamespace
         var test = Usings + Mocks + @"
     }
 
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal Price { get; set; }
-    }
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -674,11 +674,7 @@ namespace TestNamespace
         }
     }
 
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal {|LC049:Price|} { get; set; }
-    }
+" + OrderEntityMarked + @"
 
     public class Other
     {
@@ -757,10 +753,7 @@ namespace TestNamespace
         public Money Total { get; set; }
     }
 
-    public class Money
-    {
-        public decimal Value { get; set; }
-    }
+" + MoneyValueEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -784,10 +777,7 @@ namespace TestNamespace
         public Money Total { get; set; }
     }
 
-    public class Money
-    {
-        public decimal {|LC049:Value|} { get; set; }
-    }
+" + MoneyValueEntityMarked + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -806,11 +796,7 @@ namespace TestNamespace
         }
     }
 
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal Price { get; set; }
-    }
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -828,11 +814,7 @@ namespace TestNamespace
         }
     }
 
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal Price { get; set; }
-    }
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -914,10 +896,7 @@ namespace TestNamespace
         public Money Tax { get; set; }
     }
 
-    public class Money
-    {
-        public decimal {|LC049:Amount|} { get; set; }
-    }
+" + MoneyEntityMarked + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -945,10 +924,7 @@ namespace TestNamespace
         public Money Tax { get; set; }
     }
 
-    public class Money
-    {
-        public decimal Amount { get; set; }
-    }
+" + MoneyEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -1011,11 +987,7 @@ namespace TestNamespace
         public DbSet<Order> Orders { get; set; }
     }
 
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal Price { get; set; }
-    }
+" + OrderEntity + @"
 
     public class OrderConfiguration : IEntityTypeConfiguration<Order>
     {
@@ -1063,11 +1035,7 @@ namespace TestNamespace
         }
     }
 
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal Price { get; set; }
-    }
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -1085,11 +1053,7 @@ namespace TestNamespace
         }
     }
 
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal Price { get; set; }
-    }
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -1128,10 +1092,7 @@ namespace TestNamespace
     }
 
     [Owned]
-    public class Money
-    {
-        public decimal Amount { get; set; }
-    }
+" + MoneyEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -1152,20 +1113,12 @@ namespace TestNamespace
 
 namespace NsA
 {
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal {|LC049:Price|} { get; set; }
-    }
+" + OrderEntityMarked + @"
 }
 
 namespace NsB
 {
-    public class Order
-    {
-        public int Id { get; set; }
-        public decimal Price { get; set; }
-    }
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -1194,11 +1147,199 @@ namespace NsB
         }
     }
 
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+    [Fact]
+    public async Task TestInnocent_OwnedBuilderLocal_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var total = modelBuilder.Entity<Order>().OwnsOne(o => o.Total);
+            total.Property(m => m.Amount).HasPrecision(18, 4);
+        }
+    }
+
     public class Order
     {
         public int Id { get; set; }
-        public decimal {|LC049:Price|} { get; set; }
+        public Money Total { get; set; }
     }
+
+" + MoneyEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_OwnedBuilderLocalUnconfigured_ShouldTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var order = modelBuilder.Entity<Order>();
+            order.OwnsOne(o => o.Total);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+" + MoneyEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_SameNamedLocalsInSiblingBlocks()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Other> Others { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            {
+                var entity = modelBuilder.Entity<Order>();
+                entity.Property(o => o.Price).HasPrecision(18, 4);
+            }
+            {
+                var entity = modelBuilder.Entity<Other>();
+                entity.Property(o => o.Price).HasPrecision(18, 4);
+            }
+        }
+    }
+
+" + OrderEntity + @"
+
+    public class Other
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_BaseEntityConfiguration_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<BaseEntity>().Property(b => b.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class BaseEntity
+    {
+        public decimal Price { get; set; }
+    }
+
+    public class Order : BaseEntity
+    {
+        public int Id { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_InheritedDbSetConfiguredInDerived_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+    }
+
+    public abstract class BaseDbContext : Microsoft.EntityFrameworkCore.DbContext
+    {
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class DerivedDbContext : BaseDbContext
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_InheritedDbSetUnconfiguredInDerived_ShouldTrigger()
+    {
+        var test = Usings + Mocks + @"
+    }
+
+    public abstract class BaseDbContext : Microsoft.EntityFrameworkCore.DbContext
+    {
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class DerivedDbContext : BaseDbContext
+    {
+    }
+
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ClassLevelNotMapped_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    [NotMapped]
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_IgnoredOwnerOwnedNavigation_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Ignore<Order>();
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    [Owned]
+" + MoneyEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);

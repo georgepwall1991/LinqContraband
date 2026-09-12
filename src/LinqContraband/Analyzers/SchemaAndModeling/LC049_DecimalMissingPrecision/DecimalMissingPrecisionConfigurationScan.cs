@@ -123,7 +123,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 case "OwnsOne":
                 case "OwnsMany":
                     var ownedType = ResolveOwnedType(invocation, compilationModel, configuredEntityType,
-                        semanticModel, cancellationToken);
+                        builderLocals, semanticModel, cancellationToken);
                     if (ownedType != null)
                         scan.OwnedEntities.Add(ownedType);
                     break;
@@ -179,8 +179,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         {
             // var price = builder.Property(o => o.Price); price.HasPrecision(18, 4);
             var root = ExtractRootIdentifier(invocation);
-            if (root == null ||
-                !builderLocals.PropertyLocals.TryGetValue(root.Identifier.Text, out var local))
+            if (root == null)
+                return;
+
+            var symbol = semanticModel.GetSymbolInfo(root, cancellationToken).Symbol;
+            if (symbol == null ||
+                !builderLocals.PropertyLocals.TryGetValue(symbol, out var local))
                 return;
 
             propertyName = local.PropertyName;
@@ -419,8 +423,23 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         // A single-assignment builder local (var order = modelBuilder.Entity<Order>(); order.Property(...)).
         var root = ExtractRootIdentifier(propertyCall);
-        if (root != null && builderLocals.EntityLocals.TryGetValue(root.Identifier.Text, out var localEntity))
-            return new PropertyContext { EntityType = localEntity };
+        if (root != null)
+        {
+            var symbol = semanticModel.GetSymbolInfo(root, cancellationToken).Symbol;
+            if (symbol != null)
+            {
+                // var total = order.OwnsOne(o => o.Total); total.Property(m => m.Amount)...
+                if (builderLocals.OwnedLocals.TryGetValue(symbol, out var ownedLocal))
+                    return new PropertyContext
+                    {
+                        OwnedOwner = ownedLocal.Owner,
+                        OwnedNavigation = ownedLocal.Navigation
+                    };
+
+                if (builderLocals.EntityLocals.TryGetValue(symbol, out var localEntity))
+                    return new PropertyContext { EntityType = localEntity };
+            }
+        }
 
         // Inside IEntityTypeConfiguration<T>.Configure the builder targets T.
         return new PropertyContext { EntityType = configuredEntityType };
@@ -439,8 +458,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return ResolveEntityTypeArgument(entityCall, compilationModel, semanticModel, cancellationToken);
 
         var root = ExtractRootIdentifier(ownsCall);
-        if (root != null && builderLocals.EntityLocals.TryGetValue(root.Identifier.Text, out var localEntity))
-            return localEntity;
+        if (root != null)
+        {
+            var symbol = semanticModel.GetSymbolInfo(root, cancellationToken).Symbol;
+            if (symbol != null && builderLocals.EntityLocals.TryGetValue(symbol, out var localEntity))
+                return localEntity;
+        }
 
         return configuredEntityType;
     }
@@ -470,6 +493,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         InvocationExpressionSyntax ownsCall,
         CompilationModel compilationModel,
         INamedTypeSymbol? configuredEntityType,
+        BuilderLocalMap builderLocals,
         SemanticModel semanticModel,
         CancellationToken cancellationToken)
     {
@@ -489,13 +513,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (navName == null)
             return null;
 
-        var ownerType = configuredEntityType;
-        if (ownerType == null)
-        {
-            var entityCall = FindCallInReceiverChain(memberAccess.Expression, "Entity");
-            if (entityCall != null)
-                ownerType = ResolveEntityTypeArgument(entityCall, compilationModel, semanticModel, cancellationToken);
-        }
+        // order.OwnsOne(o => o.Total) where order is an entity-builder local.
+        var ownerType = ResolveOwnerEntity(ownsCall, compilationModel, configuredEntityType,
+            builderLocals, semanticModel, cancellationToken);
 
         if (ownerType == null)
             return null;
@@ -590,13 +610,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
     private sealed class BuilderLocalMap
     {
-        public Dictionary<string, INamedTypeSymbol?> EntityLocals { get; } =
-            new(System.StringComparer.Ordinal);
+        // Keyed by local symbol so same-named locals in sibling blocks stay distinct.
+        public Dictionary<ISymbol, INamedTypeSymbol?> EntityLocals { get; } =
+            new(SymbolEqualityComparer.Default);
 
-        public Dictionary<string, (PropertyContext Context, string PropertyName)> PropertyLocals { get; } =
-            new(System.StringComparer.Ordinal);
+        public Dictionary<ISymbol, (INamedTypeSymbol? Owner, string? Navigation)> OwnedLocals { get; } =
+            new(SymbolEqualityComparer.Default);
+
+        public Dictionary<ISymbol, (PropertyContext Context, string PropertyName)> PropertyLocals { get; } =
+            new(SymbolEqualityComparer.Default);
     }
-
     private static BuilderLocalMap BuildBuilderLocalMap(
         SyntaxNode syntax,
         CompilationModel compilationModel,
@@ -605,19 +628,26 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         SemanticModel semanticModel,
         CancellationToken cancellationToken)
     {
-        // Track single-assignment locals bound to Entity<T>() or Property(...) chains:
+        // Track single-assignment locals bound to Entity<T>(), OwnsOne/OwnsMany, or
+        // Property(...) chains:
         //   var order = modelBuilder.Entity<Order>();
         //   order.Property(o => o.Price).HasPrecision(18, 4);
+        //   var total = order.OwnsOne(o => o.Total);
+        //   total.Property(m => m.Amount).HasPrecision(18, 4);
         //   var price = order.Property(o => o.Price);
         //   price.HasPrecision(18, 4);
         var map = new BuilderLocalMap();
-        var assigned = new HashSet<string>(System.StringComparer.Ordinal);
+        var assigned = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
 
         foreach (var declarator in syntax.DescendantNodes().OfType<VariableDeclaratorSyntax>())
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             if (declarator.Initializer?.Value is not InvocationExpressionSyntax initializer)
+                continue;
+
+            var localSymbol = semanticModel.GetDeclaredSymbol(declarator, cancellationToken);
+            if (localSymbol == null)
                 continue;
 
             var propertyCall = FindCallInReceiverChain(initializer, "Property");
@@ -629,7 +659,18 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
                 var context = ResolvePropertyContext(propertyCall, compilationModel, configuredEntityType,
                     map, scan, semanticModel, cancellationToken);
-                map.PropertyLocals[declarator.Identifier.Text] = (context, propertyName);
+                map.PropertyLocals[localSymbol] = (context, propertyName);
+                continue;
+            }
+
+            var ownsCall = FindCallInReceiverChain(initializer, "OwnsOne")
+                ?? FindCallInReceiverChain(initializer, "OwnsMany");
+            if (ownsCall != null)
+            {
+                var navigation = ExtractPropertyName(ownsCall);
+                var owner = ResolveOwnerEntity(ownsCall, compilationModel, configuredEntityType,
+                    map, semanticModel, cancellationToken);
+                map.OwnedLocals[localSymbol] = (owner, navigation);
                 continue;
             }
 
@@ -637,21 +678,23 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             if (entityCall == null)
                 continue;
 
-            map.EntityLocals[declarator.Identifier.Text] =
+            map.EntityLocals[localSymbol] =
                 ResolveEntityTypeArgument(entityCall, compilationModel, semanticModel, cancellationToken);
         }
 
         // A reassigned local is ambiguous: drop it so lookups fall back to configuredEntityType.
         foreach (var assignment in syntax.DescendantNodes().OfType<AssignmentExpressionSyntax>())
         {
-            if (assignment.Left is IdentifierNameSyntax identifier)
-                assigned.Add(identifier.Identifier.Text);
+            if (assignment.Left is IdentifierNameSyntax identifier &&
+                semanticModel.GetSymbolInfo(identifier, cancellationToken).Symbol is { } assignedSymbol)
+                assigned.Add(assignedSymbol);
         }
 
-        foreach (var name in assigned)
+        foreach (var symbol in assigned)
         {
-            map.EntityLocals.Remove(name);
-            map.PropertyLocals.Remove(name);
+            map.EntityLocals.Remove(symbol);
+            map.OwnedLocals.Remove(symbol);
+            map.PropertyLocals.Remove(symbol);
         }
 
         return map;

@@ -58,12 +58,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         var namedType = (INamedTypeSymbol)context.Symbol;
 
         if (!namedType.IsDbContext()) return;
+        // An abstract context is never instantiated; its model is only realized through
+        // concrete derived contexts, which collect inherited DbSets and base configuration.
+        if (namedType.IsAbstract) return;
         if (namedType.Name == "DbContext" &&
             namedType.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
             return;
 
         var entityTypes = CollectDbSetEntityTypes(namedType);
-        if (entityTypes.Count == 0) return;
 
         var scan = new ConfigurationScan();
         ScanOnModelCreating(namedType, compilationModel, scan, context.CancellationToken);
@@ -84,16 +86,24 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
     private static HashSet<INamedTypeSymbol> CollectDbSetEntityTypes(INamedTypeSymbol dbContextType)
     {
         var entityTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-        foreach (var member in dbContextType.GetMembers())
+        // DbSet properties may be declared on a base context; the concrete context's
+        // model includes them, so walk the base chain.
+        var current = dbContextType;
+        while (current != null && current.SpecialType != SpecialType.System_Object)
         {
-            if (member is IPropertySymbol property &&
-                property.Type is INamedTypeSymbol namedType &&
-                namedType.IsDbSet() &&
-                namedType.TypeArguments.Length == 1 &&
-                namedType.TypeArguments[0] is INamedTypeSymbol entityType)
+            foreach (var member in current.GetMembers())
             {
-                entityTypes.Add(entityType);
+                if (member is IPropertySymbol property &&
+                    property.Type is INamedTypeSymbol namedType &&
+                    namedType.IsDbSet() &&
+                    namedType.TypeArguments.Length == 1 &&
+                    namedType.TypeArguments[0] is INamedTypeSymbol entityType)
+                {
+                    entityTypes.Add(entityType);
+                }
             }
+
+            current = current.BaseType;
         }
 
         return entityTypes;
@@ -111,6 +121,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             cancellationToken.ThrowIfCancellationRequested();
             var entity = queue.Dequeue();
 
+            // An ignored owner never materializes its owned navigations.
+            if (scan.IgnoredEntities.Contains(entity)) continue;
             foreach (var member in entity.GetMembers())
             {
                 if (member is not IPropertySymbol property ||
@@ -172,6 +184,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
     {
         var isOwned = scan.OwnedUsages.ContainsKey(entityType);
         var isDbSetEntity = dbSetEntities.Contains(entityType);
+        // A class-level [NotMapped] excludes the entity from the model entirely.
+        if (isDbSetEntity && HasNotMappedAttribute(entityType)) return;
         var seen = new HashSet<string>(System.StringComparer.Ordinal);
 
         var current = entityType;
@@ -190,8 +204,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 var configured = false;
                 if (isDbSetEntity)
                 {
-                    var key = GetPropertyKey(entityType, property.Name);
-                    configured = scan.IgnoredProperties.Contains(key) || scan.ConfiguredProperties.Contains(key);
+                    // EF accepts configuration on either the concrete entity or the mapped
+                    // base type that declares the property (Entity<Base>().Property(b => b.Price)).
+                    configured = IsConfiguredOrIgnored(scan, entityType, property.Name) ||
+                                 IsConfiguredOrIgnored(scan, current, property.Name);
                 }
 
                 if (!configured && isOwned)
@@ -269,9 +285,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
-    private static bool HasNotMappedAttribute(IPropertySymbol property)
+    private static bool IsConfiguredOrIgnored(ConfigurationScan scan, INamedTypeSymbol entityType, string propertyName)
     {
-        foreach (var attribute in property.GetAttributes())
+        var key = GetPropertyKey(entityType, propertyName);
+        return scan.IgnoredProperties.Contains(key) || scan.ConfiguredProperties.Contains(key);
+    }
+
+    private static bool HasNotMappedAttribute(ISymbol symbol)
+    {
+        foreach (var attribute in symbol.GetAttributes())
         {
             var attributeClass = attribute.AttributeClass;
             if (attributeClass?.Name == "NotMappedAttribute" &&
