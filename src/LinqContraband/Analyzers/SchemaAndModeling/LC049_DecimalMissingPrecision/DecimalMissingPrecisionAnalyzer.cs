@@ -379,9 +379,20 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     continue;
                 if (globalSuppressed && scan.GlobalDecimalOpaque)
                     continue;
-                // Iterating one entity's metadata configures all of its decimals.
+                // Iterating one entity's metadata configures all of its decimals;
+                // a later per-property removal of every supplied facet defeats it.
                 if (scan.ConfiguredEntityDecimals.Contains(entityType))
-                    continue;
+                {
+                    var entityPrefix = entityType.ToDisplayString() + "|";
+                    var entityFacets = scan.ConfiguredEntityFacets
+                        .Where(f => f.StartsWith(entityPrefix, System.StringComparison.Ordinal))
+                        .Select(f => f.Substring(entityPrefix.Length))
+                        .ToList();
+                    if (entityFacets.Count == 0 ||
+                        !AreAllFacetsRemoved(scan, entityType, current, property.Name, entityFacets))
+                        continue;
+                }
+
                 var configured = false;
                 if (isDbSetEntity)
                 {

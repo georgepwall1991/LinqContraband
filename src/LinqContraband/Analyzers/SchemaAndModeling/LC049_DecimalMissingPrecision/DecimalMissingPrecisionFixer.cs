@@ -45,14 +45,19 @@ public sealed class DecimalMissingPrecisionFixer : CodeFixProvider
         if (diagnostic.Properties.TryGetValue("FluentRemoval", out var removed) &&
             removed == "true")
             return;
-
-
         // LC049 can fire on a property that already carries [Precision] when
         // fluent configuration removed its facets; adding a second attribute
         // produces CS0579 (the attribute disallows duplicates). Resolve
         // semantically so aliases like [P(18, 4)] are caught too.
         var semanticModel = await context.Document.GetSemanticModelAsync(context.CancellationToken)
             .ConfigureAwait(false);
+
+        // [Precision] exists only on EF Core 6+; on older targets the fix would
+        // not compile.
+        if (semanticModel?.Compilation.GetTypeByMetadataName(
+                "Microsoft.EntityFrameworkCore.PrecisionAttribute") == null)
+            return;
+
         if (semanticModel != null)
         {
             foreach (var attribute in propertyDecl.AttributeLists.SelectMany(l => l.Attributes))

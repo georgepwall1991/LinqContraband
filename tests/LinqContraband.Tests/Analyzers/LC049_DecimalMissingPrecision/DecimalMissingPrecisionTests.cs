@@ -6059,4 +6059,258 @@ namespace NsB
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestInnocent_InterfaceTypedFieldConfiguration_ShouldNotTrigger()
+    {
+        // The field's initializer names the concrete configuration; EF applies
+        // it, so the property is configured.
+        var test = Usings + Mocks + @"
+        private readonly IEntityTypeConfiguration<Order> _config = new OrderConfiguration();
+
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfiguration(_config);
+        }
+    }
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_NamedArgumentOwnsOneCallback_ShouldNotTrigger()
+    {
+        // Named arguments reorder the parameter list: the callback overload
+        // still returns the owner's builder, so .Property(o => o.Price)
+        // configures Order.Price.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>()
+                .OwnsOne(buildAction: b => b.Property(m => m.Amount).HasPrecision(18, 4),
+                    navigation: o => o.Total)
+                .Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ParenthesizedLocalWrite_ShouldNotTrigger()
+    {
+        // var p = (modelBuilder.Entity<Order>().Property(o => o.Price)); keeps
+        // the property target through the parentheses.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = (modelBuilder.Entity<Order>().Property(o => o.Price));
+            p.HasPrecision(18, 4);
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_ParameterAliasKeepsEntityContext_ShouldTrigger()
+    {
+        // var target = order resolves through the bound parameter: Order.Price
+        // is configured, Invoice.Price is not.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            Configure(modelBuilder.Entity<Order>(), modelBuilder.Entity<Invoice>());
+        }
+
+        private static void Configure(EntityTypeBuilder<Order> order, EntityTypeBuilder<Invoice> invoice)
+        {
+            var target = order;
+            target.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+" + OrderEntity + @"
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_GenericHelperTypeSubstitution_ShouldTrigger()
+    {
+        // Configure<Order>(modelBuilder) substitutes T = Order inside the
+        // helper: Entity<T>().Property(""Price"") configures Order.Price only.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            Configure<Order>(modelBuilder);
+        }
+
+        private static void Configure<T>(ModelBuilder b) where T : class
+        {
+            b.Entity<T>().Property(""Price"").HasPrecision(18, 4);
+        }
+    }
+" + OrderEntity + @"
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_ReassignedHelperParameterLosesRooting_ShouldTrigger()
+    {
+        // b = new ModelBuilder().Entity<Order>() retargets the parameter to an
+        // unrelated model; the later configuration does not apply.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            Configure(modelBuilder.Entity<Order>());
+        }
+
+        private static void Configure(EntityTypeBuilder<Order> b)
+        {
+            b = new ModelBuilder().Entity<Order>();
+            b.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_FilteredIterationFacetsRemoved_ShouldTrigger()
+    {
+        // The Where-filtered iteration records real facets; removing both
+        // leaves Price unconfigured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var p in modelBuilder.Entity<Order>().Metadata.GetProperties().Where(p => p.Name == ""Price""))
+            {
+                p.SetPrecision(18);
+                p.SetScale(4);
+            }
+
+            var prop = modelBuilder.Entity<Order>().Property(o => o.Price);
+            prop.Metadata.SetPrecision(null);
+            prop.Metadata.SetScale(null);
+        }
+    }
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_EntityWideIterationDefeatedByRemoval_ShouldTrigger()
+    {
+        // The entity-wide loop supplies precision and scale; removing both on
+        // Price defeats the entity-wide configuration for that property.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var p in modelBuilder.Entity<Order>().Metadata.GetProperties())
+            {
+                p.SetPrecision(18);
+                p.SetScale(4);
+            }
+
+            var prop = modelBuilder.Entity<Order>().Property(o => o.Price);
+            prop.Metadata.SetPrecision(null);
+            prop.Metadata.SetScale(null);
+        }
+    }
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_BulkRemovalDefeatsAttribute_ShouldTrigger()
+    {
+        // The entity-wide removal loop records removals even for properties
+        // never fluently configured, defeating [Precision].
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var p in modelBuilder.Entity<Order>().Metadata.GetProperties())
+            {
+                p.SetPrecision(null);
+                p.SetScale(null);
+            }
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        [Precision(18, 4)]
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }
