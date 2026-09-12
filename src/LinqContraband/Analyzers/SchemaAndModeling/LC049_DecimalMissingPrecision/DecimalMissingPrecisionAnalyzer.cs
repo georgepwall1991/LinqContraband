@@ -557,6 +557,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             if (IsTypeInModel(scan, declaringType, dbSetEntities))
             {
                 foreach (var entity in dbSetEntities)
+
                 {
                     if (SymbolEqualityComparer.Default.Equals(entity, declaringType))
                         continue;
@@ -642,6 +643,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         public HashSet<string> AmbiguousIncludedNames { get; } =
             new(System.StringComparer.Ordinal);
 
+        // Configuration types already scanned (config type, entity filter) — inline
+        // call-site scans and the deferred queue share this set.
+        public HashSet<(INamedTypeSymbol, INamedTypeSymbol?)> ScannedConfigTypes { get; } =
+            new(ConfigTypeKeyComparer.Instance);
+
 
         // configurationBuilder.IgnoreAny<T>() removes the CLR type from convention
         // mapping; no implicit column exists to warn about.
@@ -703,6 +709,25 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         }
 
         public int GetHashCode((IMethodSymbol, INamedTypeSymbol?) obj)
+        {
+            return (SymbolEqualityComparer.Default.GetHashCode(obj.Item1),
+                    obj.Item2 == null ? 0 : SymbolEqualityComparer.Default.GetHashCode(obj.Item2))
+                .GetHashCode();
+        }
+    }
+
+    private sealed class ConfigTypeKeyComparer
+        : IEqualityComparer<(INamedTypeSymbol, INamedTypeSymbol?)>
+    {
+        public static readonly ConfigTypeKeyComparer Instance = new();
+
+        public bool Equals((INamedTypeSymbol, INamedTypeSymbol?) x, (INamedTypeSymbol, INamedTypeSymbol?) y)
+        {
+            return SymbolEqualityComparer.Default.Equals(x.Item1, y.Item1) &&
+                   SymbolEqualityComparer.Default.Equals(x.Item2, y.Item2);
+        }
+
+        public int GetHashCode((INamedTypeSymbol, INamedTypeSymbol?) obj)
         {
             return (SymbolEqualityComparer.Default.GetHashCode(obj.Item1),
                     obj.Item2 == null ? 0 : SymbolEqualityComparer.Default.GetHashCode(obj.Item2))

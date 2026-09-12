@@ -37,32 +37,21 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 }
 
 
-                var callsBase = false;
+
                 foreach (var syntaxRef in method.DeclaringSyntaxReferences)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var syntax = syntaxRef.GetSyntax(cancellationToken);
                     ProcessConfigurationSyntax(syntax, compilationModel, null, scan,
                         cancellationToken, dispatchType: dbContextType);
-
-                    if (CallsBaseConfiguration(syntax, methodName))
-                        callsBase = true;
                 }
 
-                if (!callsBase)
-                    break;
-
-                current = current.BaseType;
+                // Executed base.OnModelCreating calls are followed by
+                // FollowHelperCall; an uninvoked local function calling base must
+                // not pull the base implementation into the scan.
+                break;
             }
         }
-    }
-
-    private static bool CallsBaseConfiguration(SyntaxNode syntax, string methodName)
-    {
-        return syntax.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(invocation =>
-            invocation.Expression is MemberAccessExpressionSyntax memberAccess &&
-            memberAccess.Expression is BaseExpressionSyntax &&
-            memberAccess.Name.Identifier.Text == methodName);
     }
 
     private static void ScanEntityTypeConfigurations(
@@ -78,14 +67,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         // Directly applied configurations are scanned as their constructed symbols so
         // generic definitions like PriceConfig<Order> bind T to the real entity.
         // A work queue (not foreach) because scanning a Configure body can discover
-        var scanned = new HashSet<(INamedTypeSymbol, INamedTypeSymbol?)>();
+        // more applied types.
         var queue = new Queue<(INamedTypeSymbol Config, INamedTypeSymbol? Entity)>(
             scan.AppliedConfigTypes);
         while (queue.Count > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var (applied, entityFilter) = queue.Dequeue();
-            if (!scanned.Add((applied, entityFilter)))
+            if (!scan.ScannedConfigTypes.Add((applied, entityFilter)))
                 continue;
 
             ScanConfigurationType(applied, configInterface, compilationModel, scan,
@@ -93,7 +82,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             foreach (var discovered in scan.AppliedConfigTypes)
             {
-                if (!scanned.Contains(discovered))
+                if (!scan.ScannedConfigTypes.Contains(discovered))
                     queue.Enqueue(discovered);
             }
         }
@@ -102,7 +91,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (scanned.Contains((type, (INamedTypeSymbol?)null)))
+            if (scan.ScannedConfigTypes.Contains((type, (INamedTypeSymbol?)null)))
                 continue;
 
             // EF only applies a configuration class when the context asks for it:
@@ -119,6 +108,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             if (!scan.AppliesAllConfigurations && !IsInstantiableConfiguration(type))
                 continue;
 
+            scan.ScannedConfigTypes.Add((type, null));
             ScanConfigurationType(type, configInterface, compilationModel, scan, cancellationToken,
                 entityFilter: null);
         }
@@ -248,7 +238,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             semanticModel, cancellationToken, parameterEntities, unrootedParameters,
             dispatchType, enclosingLocals, enclosingCallSite);
 
-        foreach (var invocation in syntax.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        // EF evaluates fluent receivers before the outer call: a.Ignore(x).Property(y)
+        // runs Ignore first. Sort by (start, length) so nested calls process first.
+        var invocations = syntax.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .OrderBy(i => i.SpanStart)
+            .ThenBy(i => i.Span.Length);
+        foreach (var invocation in invocations)
         {
             cancellationToken.ThrowIfCancellationRequested();
             // Bodies that never execute (uninvoked local functions, lambdas stored in
@@ -284,6 +279,21 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
                     // A method-group callback (OwnsOne(o => o.Total, ConfigureOwned))
                     // configures the owned type in a source method we must scan.
+                    FollowCallbackArguments(invocation, locals, compilationModel, scan,
+                        semanticModel, cancellationToken);
+                    break;
+
+                case "Entity":
+                    // An explicit Entity<T>() call remaps an entity that an earlier
+                    // Ignore<T>() removed.
+                    if (locals.IsModelBuilderReceiver(invocation))
+                    {
+                        var mapped = ResolveEntityTypeArgument(invocation, compilationModel,
+                            semanticModel, cancellationToken);
+                        if (mapped.Type != null)
+                            scan.IgnoredEntities.Remove(mapped.Type);
+                    }
+
                     FollowCallbackArguments(invocation, locals, compilationModel, scan,
                         semanticModel, cancellationToken);
                     break;
@@ -858,6 +868,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 var metadataContext = ResolvePropertyContext(metadataProperty, locals, cancellationToken);
                 RecordConfiguration(scan, metadataContext, metadataName, configured: true);
             }
+            else if (invocation.Expression is MemberAccessExpressionSyntax metadataAccess &&
+                     ExtractRootIdentifier(metadataAccess.Expression) is { } metadataRoot &&
+                     locals.SemanticModel.GetSymbolInfo(metadataRoot, cancellationToken).Symbol
+                         is ILocalSymbol metadataLocal &&
+                     locals.ResolveLocal(metadataLocal, invocation.SpanStart) is
+                         { Kind: LocalKind.Property, PropertyName: { } localName } localResolution)
+            {
+                // var p = b.Entity<Order>().Property(o => o.Price);
+                // p.Metadata.SetPrecision(18) scopes to that property.
+                RecordConfiguration(scan, localResolution.Context, localName, configured: true);
+            }
             else
             {
                 scan.GlobalDecimalConfigured = true;
@@ -1048,11 +1069,31 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         var target = configured ? scan.ConfiguredProperties : scan.IgnoredProperties;
 
         if (context.IsOwned)
-            target.Add(GetOwnedPropertyKey(context.OwnedOwner!, context.OwnedNavigation!, propertyName));
+        {
+            var key = GetOwnedPropertyKey(context.OwnedOwner!, context.OwnedNavigation!, propertyName);
+            target.Add(key);
+            // Ignore discards earlier configuration; a later explicit Property()
+            // mapping (RecordIncludedProperty) restores it without the precision.
+            if (!configured)
+            {
+                scan.ConfiguredProperties.Remove(key);
+                scan.IncludedProperties.Remove(key);
+            }
+        }
         else if (context.EntityType != null)
-            target.Add(GetPropertyKey(context.EntityType, propertyName));
+        {
+            var key = GetPropertyKey(context.EntityType, propertyName);
+            target.Add(key);
+            if (!configured)
+            {
+                scan.ConfiguredProperties.Remove(key);
+                scan.IncludedProperties.Remove(key);
+            }
+        }
         else
+        {
             scan.AmbiguousConfiguredNames.Add(propertyName);
+        }
     }
 
     private enum GlobalConventionTarget
@@ -1180,6 +1221,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             }
 
             scan.AppliedConfigTypes.Add((argumentType, entityFilter));
+            // EF runs Configure at the call site: a later Property() call remaps
+            // properties the configuration ignored. Scan inline so ordering holds.
+            ApplyConfigurationAtCallSite(argumentType, entityFilter, compilationModel,
+                scan, cancellationToken);
             return;
         }
 
@@ -1190,14 +1235,40 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var configType = ResolveTypeSyntax(generic.TypeArgumentList.Arguments[0], compilationModel,
                 semanticModel, cancellationToken);
             if (configType != null)
+            {
                 scan.AppliedConfigTypes.Add((configType, null));
+                ApplyConfigurationAtCallSite(configType, null, compilationModel,
+                    scan, cancellationToken);
+            }
             else
+            {
                 scan.AppliesAllConfigurations = true;
+            }
+
             return;
         }
 
         // Unresolvable shape: stay conservative.
         scan.AppliesAllConfigurations = true;
+    }
+
+    private static void ApplyConfigurationAtCallSite(
+        INamedTypeSymbol configType,
+        INamedTypeSymbol? entityFilter,
+        CompilationModel compilationModel,
+        ConfigurationScan scan,
+        CancellationToken cancellationToken)
+    {
+        var configInterface =
+            compilationModel.Compilation.GetTypeByMetadataName("Microsoft.EntityFrameworkCore.IEntityTypeConfiguration`1");
+        if (configInterface == null)
+            return;
+
+        if (!scan.ScannedConfigTypes.Add((configType, entityFilter)))
+            return;
+
+        ScanConfigurationType(configType, configInterface, compilationModel, scan,
+            cancellationToken, entityFilter);
     }
 
     private static void RecordApplyConfigurationsFromAssembly(
@@ -2222,7 +2293,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 return false;
 
             var returnType = SemanticModel.GetTypeInfo(invocation, CancellationToken).Type;
-            System.Console.Error.WriteLine($"fluent check: {methodName} -> {returnType?.ToDisplayString() ?? "null"} ef={IsEfBuilderType(returnType)}");
             return IsEfBuilderType(returnType);
         }
     }
