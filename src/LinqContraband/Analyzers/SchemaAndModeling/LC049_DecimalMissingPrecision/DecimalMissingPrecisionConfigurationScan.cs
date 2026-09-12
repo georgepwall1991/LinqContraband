@@ -38,7 +38,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     continue;
                 }
 
-
+                // An override declared only in a referenced assembly has no
+                // readable body; its configuration is unknown, not absent.
+                if (method.DeclaringSyntaxReferences.Length == 0 ||
+                    method.DeclaringSyntaxReferences.Any(r =>
+                        !compilationModel.Compilation.SyntaxTrees.Contains(r.SyntaxTree)))
+                {
+                    scan.AppliesAllConfigurations = true;
+                    break;
+                }
 
                 foreach (var syntaxRef in method.DeclaringSyntaxReferences)
                 {
@@ -1411,7 +1419,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             if (declaredOn == null)
                 return;
 
-            var shared = IsTypeInModel(scan, declaredOn, scan.ModelEntities);
+            // A detached source entity (HasBaseType(null)) shares no mapped
+            // property with its CLR base: the removal stays local.
+            var shared = IsTypeInModel(scan, declaredOn, scan.ModelEntities) &&
+                         !scan.DetachedEntities.Contains(context.EntityType);
             foreach (var candidate in scan.ModelEntities.Concat(
                          new[] { context.EntityType }))
             {
@@ -3760,6 +3771,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         }
 
         var navigation = ExtractNavigationName(ownsCall, locals.SemanticModel, cancellationToken);
+
+        // A nested fluent chain (OwnsOne(o => o.A).OwnsOne(a => a.B)) targets the
+        // intermediate owned type, which we cannot resolve syntactically.
+        // Recording the root owner would mis-key the configuration; stay
+        // ambiguous instead.
+        if (ownsCall.Expression is MemberAccessExpressionSyntax
+            { Expression: InvocationExpressionSyntax innerCall } &&
+            innerCall.Expression is MemberAccessExpressionSyntax innerAccess &&
+            innerAccess.Name.Identifier.Text is "OwnsOne" or "OwnsMany")
+            return new PropertyContext();
 
         // A nested OwnsOne inside another OwnsOne lambda targets the intermediate
         // owned type, which we cannot resolve syntactically. Recording the root

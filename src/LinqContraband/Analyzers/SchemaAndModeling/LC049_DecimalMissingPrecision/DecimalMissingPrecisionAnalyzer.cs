@@ -135,7 +135,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         System.Threading.CancellationToken cancellationToken)
     {
         // Owned types contribute columns to the owner's table, so their decimals need precision too.
-        var queue = new Queue<INamedTypeSymbol>(entityTypes);
+        var queue = new Queue<INamedTypeSymbol>(entityTypes.Concat(scan.OwnedEntities));
         while (queue.Count > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -384,11 +384,18 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     continue;
                 if (globalSuppressed && scan.GlobalDecimalOpaque)
                     continue;
-                // Iterating one entity's metadata configures all of its decimals;
-                // a later per-property removal of every supplied facet defeats it.
-                if (scan.ConfiguredEntityDecimals.Contains(entityType))
+                // Iterating one entity's metadata configures all of its decimals —
+                // including inherited ones shared with mapped derived entities.
+                // A later per-property removal of every supplied facet defeats it.
+                var bulkConfigured = scan.ConfiguredEntityDecimals.Contains(entityType) ||
+                    (scan.ConfiguredEntityDecimals.Contains(current) &&
+                     IsTypeInModel(scan, current, modelEntities));
+                if (bulkConfigured)
                 {
-                    var entityPrefix = entityType.ToDisplayString() + "|";
+                    var bulkType = scan.ConfiguredEntityDecimals.Contains(entityType)
+                        ? entityType
+                        : current;
+                    var entityPrefix = bulkType.ToDisplayString() + "|";
                     var entityFacets = scan.ConfiguredEntityFacets
                         .Where(f => f.StartsWith(entityPrefix, System.StringComparison.Ordinal))
                         .Select(f => f.Substring(entityPrefix.Length))

@@ -149,6 +149,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
     public class OwnedNavigationBuilder<TOwner, TOwned>
     {
         public PropertyBuilder Property<TProperty>(System.Linq.Expressions.Expression<Func<TOwned, TProperty>> expression) => new PropertyBuilder();
+        public OwnedNavigationBuilder<TOwner, TNew> OwnsOne<TNew>(System.Linq.Expressions.Expression<Func<TOwned, TNew>> navigation) => new OwnedNavigationBuilder<TOwner, TNew>();
         public OwnedNavigationBuilder<TOwner, TNew> OwnsOne<TNew>(System.Linq.Expressions.Expression<Func<TOwned, TNew>> navigation, Action<OwnedNavigationBuilder<TOwner, TNew>> buildAction) => new OwnedNavigationBuilder<TOwner, TNew>();
     }
 
@@ -7011,6 +7012,108 @@ namespace TestNamespace
     public class Money
     {
         public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    public async Task TestInnocent_NestedFluentOwnsOneChain_ShouldTrigger()
+    {
+        // OwnsOne(o => o.A).OwnsOne(a => a.B) targets the intermediate owned
+        // type; the unresolvable owner stays ambiguous rather than mis-keying
+        // the configuration as Order|B|Price.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.A).OwnsOne(a => a.B)
+                .Property(b => b.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public A A { get; set; }
+    }
+
+    public class A
+    {
+        public B B { get; set; }
+    }
+
+    [Owned]
+    public class B
+    {
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_BulkBaseConfigurationCoversDerived_ShouldNotTrigger()
+    {
+        // Entity<Base>().Metadata.GetProperties() configures the shared column
+        // Derived.Price maps to.
+        var test = Usings + Mocks + @"
+        public DbSet<Base> Bases { get; set; }
+        public DbSet<Derived> Deriveds { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var p in modelBuilder.Entity<Base>().Metadata.GetProperties())
+            {
+                p.SetPrecision(18);
+                p.SetScale(4);
+            }
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Derived : Base
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_DetachedSourceRemovalStaysLocal_ShouldTrigger()
+    {
+        // Derived is detached: removing its facets does not erase Base.Price's
+        // configuration — only Derived reports.
+        var test = Usings + Mocks + @"
+        public DbSet<Base> Bases { get; set; }
+        public DbSet<Derived> Deriveds { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Base>().Property(b => b.Price).HasPrecision(18, 4);
+            modelBuilder.Entity<Derived>().HasBaseType(null);
+            var p = modelBuilder.Entity<Derived>().Property(d => d.Price);
+            p.Metadata.SetPrecision(null);
+            p.Metadata.SetScale(null);
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Derived : Base
+    {
     }
 }";
 
