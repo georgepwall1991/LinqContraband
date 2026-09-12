@@ -7470,5 +7470,32 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestInnocent_HoistedSelfAssignmentThenConfigure_ShouldNotTrigger()
+    {
+        // The local function's write executes at its call site; the later
+        // HasPrecision call resolves p through the hoisted write without
+        // recursing into itself.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price);
+            Configure();
+            p.HasPrecision(18, 4);
+
+            void Configure()
+            {
+                p = p.IsRequired();
+            }
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 
 }

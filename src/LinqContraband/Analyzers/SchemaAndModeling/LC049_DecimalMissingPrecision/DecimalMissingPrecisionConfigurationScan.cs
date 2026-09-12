@@ -677,8 +677,21 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         var isLocalFunction = method?.MethodKind == MethodKind.LocalFunction;
         if (method == null ||
             (method.MethodKind != MethodKind.Ordinary && !isLocalFunction) ||
-            method.DeclaringSyntaxReferences.Length == 0)
+            method.DeclaringSyntaxReferences.Length == 0 ||
+            method.DeclaringSyntaxReferences.All(r =>
+                !compilationModel.Compilation.SyntaxTrees.Contains(r.SyntaxTree)))
         {
+            // base.OnModelCreating(modelBuilder) into a referenced assembly runs
+            // an unreadable hook: its configuration is unknown, not absent.
+            if (invocation.Expression is MemberAccessExpressionSyntax
+                {
+                    Expression: BaseExpressionSyntax,
+                    Name.Identifier.Text: "OnModelCreating" or "ConfigureConventions"
+                })
+            {
+                scan.GlobalDecimalOpaque = true;
+            }
+
             return;
         }
 
@@ -3226,10 +3239,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     // A reassigned parameter (b = new ModelBuilder()) no longer
                     // holds the model's builder; resolve its reaching write
                     // before trusting the bound context or the lambda supply.
-                    if (FindReachingWrite(parameter, position) is { } parameterWrite)
+                    if (FindReachingWriteEx(parameter, position) is
+                        { Write: { } parameterWrite } parameterReaching)
                     {
                         visiting.Add(parameter);
-                        return IsWriteRooted(parameterWrite, modelBuilderOnly, visiting);
+                        return IsWriteRooted(parameterWrite, modelBuilderOnly, visiting,
+                            parameterReaching.ResolutionPosition);
                     }
 
                     // A parameter bound by the supplying call site (a stored
@@ -3260,9 +3275,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         ? IsModelBuilderType(parameter.Type)
                         : IsEfBuilderType(parameter.Type);
                 case ILocalSymbol local when visiting.Add(local):
-                    var write = FindReachingWrite(local, position);
-                    if (write != null)
-                        return IsWriteRooted(write, modelBuilderOnly, visiting);
+                    var localReaching = FindReachingWriteEx(local, position);
+                    if (localReaching.Write != null)
+                        return IsWriteRooted(localReaching.Write, modelBuilderOnly, visiting,
+                            localReaching.ResolutionPosition);
 
                     return false;
                 default:
@@ -3273,7 +3289,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         private bool IsWriteRooted(
             ExpressionSyntax write,
             bool modelBuilderOnly,
-            HashSet<ISymbol> visiting)
+            HashSet<ISymbol> visiting,
+            int resolutionPosition = -1)
         {
             // Transparent wrappers carry no provenance: (b.Entity<Order>()) and
             // b.Entity<Order>()! resolve to the same write.
@@ -3306,7 +3323,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 if (target != null && visiting.Contains(target))
                     visiting.Remove(target);
 
-                return IsRooted(target, write.SpanStart, modelBuilderOnly, visiting);
+                return IsRooted(target,
+                    resolutionPosition >= 0 ? resolutionPosition : write.SpanStart,
+                    modelBuilderOnly, visiting);
             }
 
             if (write is MemberAccessExpressionSyntax metadataWrite &&
@@ -3338,7 +3357,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     if (rootSymbol != null && visiting.Contains(rootSymbol))
                         visiting.Remove(rootSymbol);
 
-                    return IsRooted(rootSymbol, write.SpanStart, modelBuilderOnly, visiting);
+                    return IsRooted(rootSymbol,
+                        resolutionPosition >= 0 ? resolutionPosition : write.SpanStart,
+                        modelBuilderOnly, visiting);
                 }
             }
 
@@ -3617,7 +3638,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     // Self-assignment (p = p.IsRequired()): resolve the earlier
                     // reaching write, not a cycle.
                     visiting.Remove(target);
-                    return ResolveLocal(target, fluentRoot.SpanStart, visiting);
+                    return ResolveLocal(target,
+                        resolutionPosition >= 0 ? resolutionPosition : fluentRoot.SpanStart,
+                        visiting);
                 }
             }
 
