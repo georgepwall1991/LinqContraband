@@ -129,6 +129,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
         public PropertyBuilder HasColumnType(string typeName) => this;
         public PropertyBuilder HasConversion<TConversion>() => this;
         public PropertyBuilder HasMaxLength(int maxLength) => this;
+        public PropertyBuilder IsRequired() => this;
     }
 }
 
@@ -3932,6 +3933,206 @@ namespace NsB
         }
     }
 " + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_OwnedBuilderLocalHelperArgument_ShouldNotTrigger()
+    {
+        // A local holding an owned-navigation builder carries its owned context
+        // into the helper; only Total.Amount is configured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var total = modelBuilder.Entity<Order>().OwnsOne(o => o.Total);
+            ConfigureMoney(total);
+        }
+
+        private static void ConfigureMoney(OwnedNavigationBuilder<Order, Money> builder)
+        {
+            builder.Property(m => m.Amount).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+        public Money Tax { get; set; }
+    }
+
+    [Owned]
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_CapturedLocalRetargetedBeforeLocalFunction_ShouldTrigger()
+    {
+        // The local function sees the write that reaches its call site: p targets
+        // Tax when Configure() runs, so Price stays unconfigured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price);
+            p = modelBuilder.Entity<Order>().Property(o => o.Tax);
+            Configure();
+
+            void Configure()
+            {
+                p.HasPrecision(18, 4);
+            }
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+        public decimal Tax { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_BaseClassConfigLocal_ShouldNotTrigger()
+    {
+        // A base-class-typed local holding a derived configuration resolves to the
+        // concrete implementation.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            BaseConfig config = new DerivedConfig();
+            modelBuilder.ApplyConfiguration(config);
+        }
+    }
+
+    public abstract class BaseConfig : IEntityTypeConfiguration<Order>
+    {
+        public abstract void Configure(EntityTypeBuilder<Order> builder);
+    }
+
+    public class DerivedConfig : BaseConfig
+    {
+        public override void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_FluentAliasPreservesTarget_ShouldNotTrigger()
+    {
+        // var q = p.IsRequired() returns the same property builder; configuring q
+        // configures Price.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price);
+            var q = p.IsRequired();
+            q.HasPrecision(18, 4);
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_IgnoreAnyDecimalCoversNullable_ShouldNotTrigger()
+    {
+        // IgnoreAny<decimal>() excludes decimal? from convention mapping too.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            configurationBuilder.IgnoreAny<decimal>();
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal? Discount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_IgnoreAnyOverriddenByExplicitProperty_ShouldTrigger()
+    {
+        // An explicit Property() call maps Price despite IgnoreAny<decimal>();
+        // the mapped property still needs precision.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            configurationBuilder.IgnoreAny<decimal>();
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_PrivateGetterOwnedNavigation_ShouldNotTrigger()
+    {
+        // A private-get owned navigation is not discovered by EF convention, so
+        // Money is absent from the model.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { private get; set; }
+    }
+
+    [Owned]
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);

@@ -239,12 +239,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         CancellationToken cancellationToken,
         IReadOnlyDictionary<ISymbol, PropertyContext>? parameterEntities = null,
         HashSet<ISymbol>? unrootedParameters = null,
-        INamedTypeSymbol? dispatchType = null)
+        INamedTypeSymbol? dispatchType = null,
+        BuilderLocals? enclosingLocals = null,
+        int enclosingCallSite = -1)
     {
         var semanticModel = compilationModel.Compilation.GetSemanticModel(syntax.SyntaxTree);
         var locals = new BuilderLocals(syntax, compilationModel, defaultContext, scan,
             semanticModel, cancellationToken, parameterEntities, unrootedParameters,
-            dispatchType);
+            dispatchType, enclosingLocals, enclosingCallSite);
 
         foreach (var invocation in syntax.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
@@ -295,6 +297,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 case "SetPrecision":
                 case "SetScale":
                     RecordConfiguredProperty(invocation, locals, scan, cancellationToken);
+                    break;
+
+                case "Property":
+                    RecordIncludedProperty(invocation, locals, scan, cancellationToken);
                     break;
 
                 case "Ignore":
@@ -348,6 +354,35 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         {
             scan.IgnoredConventionTypes.Add(ignored);
         }
+    }
+
+    /// <summary>
+    /// A bare Property() call maps the property explicitly — it overrides an
+    /// IgnoreAny&lt;T&gt;() convention exclusion without configuring precision.
+    /// </summary>
+    private static void RecordIncludedProperty(
+        InvocationExpressionSyntax invocation,
+        BuilderLocals locals,
+        ConfigurationScan scan,
+        CancellationToken cancellationToken)
+    {
+        if (!locals.IsBuilderRooted(invocation))
+            return;
+
+        var propertyName = ExtractPropertyName(invocation, locals.SemanticModel, cancellationToken);
+        if (propertyName == null)
+            return;
+
+        var context = ResolvePropertyContext(invocation, locals, cancellationToken);
+        if (context.IsShared)
+            return;
+
+        if (context.IsOwned)
+            scan.IncludedProperties.Add(GetOwnedPropertyKey(context.OwnedOwner!, context.OwnedNavigation!, propertyName));
+        else if (context.EntityType != null)
+            scan.IncludedProperties.Add(GetPropertyKey(context.EntityType, propertyName));
+        else
+            scan.AmbiguousIncludedNames.Add(propertyName);
     }
 
     /// <summary>
@@ -549,7 +584,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 ProcessConfigurationSyntax(helperSyntax, compilationModel,
                     new PropertyContext { EntityType = entityContext }, scan,
                     cancellationToken, parameterEntities, unrootedParameters,
-                    locals.DispatchType);
+                    locals.DispatchType,
+                    isLocalFunction ? locals : null,
+                    isLocalFunction ? invocation.SpanStart : -1);
             }
         }
         finally
@@ -1292,10 +1329,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     {
         var type = semanticModel.GetTypeInfo(argument, cancellationToken).Type as INamedTypeSymbol;
 
-        // An interface-typed local (IEntityTypeConfiguration<Order> config = new OrderConfig())
-        // hides the concrete implementation; resolve the write that reaches this call.
-        if (type is { TypeKind: TypeKind.Interface } &&
-            argument is IdentifierNameSyntax identifier &&
+        // A local typed as an interface or base class (IEntityTypeConfiguration<Order>
+        // config = new OrderConfig(), BaseConfig config = new DerivedConfig()) hides
+        // the concrete implementation; resolve the write that reaches this call.
+        if (argument is IdentifierNameSyntax identifier &&
             semanticModel.GetSymbolInfo(identifier, cancellationToken).Symbol is ILocalSymbol local)
         {
             var reaching = locals.FindReachingWrite(local, invocation.SpanStart);
@@ -1539,7 +1576,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         private readonly List<(ISymbol Symbol, int Position, ExpressionSyntax Right)> _assignments = new();
         private readonly HashSet<SyntaxNode> _executedLambdas = new();
         private readonly HashSet<ISymbol> _executedLocalFunctions = new(SymbolEqualityComparer.Default);
-
         public BuilderLocals(
             SyntaxNode scope,
             CompilationModel compilationModel,
@@ -1549,7 +1585,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             CancellationToken cancellationToken,
             IReadOnlyDictionary<ISymbol, PropertyContext>? parameterEntities = null,
             HashSet<ISymbol>? unrootedParameters = null,
-            INamedTypeSymbol? dispatchType = null)
+            INamedTypeSymbol? dispatchType = null,
+            BuilderLocals? enclosingLocals = null,
+            int enclosingCallSite = -1)
         {
             _scope = scope;
             _compilationModel = compilationModel;
@@ -1557,6 +1595,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             ParameterEntities = parameterEntities;
             UnrootedParameters = unrootedParameters;
             DispatchType = dispatchType;
+            EnclosingLocals = enclosingLocals;
+            EnclosingCallSite = enclosingCallSite;
             _scan = scan;
             SemanticModel = semanticModel;
             CancellationToken = cancellationToken;
@@ -1590,6 +1630,18 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         /// model (Configure(modelBuilder, new ModelBuilder())).
         /// </summary>
         public HashSet<ISymbol>? UnrootedParameters { get; }
+
+        /// <summary>
+        /// The enclosing scope's locals when this scope is a local function that
+        /// captures outer builder locals; writes there reach the call site.
+        /// </summary>
+        public BuilderLocals? EnclosingLocals { get; }
+
+        /// <summary>
+        /// The position of the local-function invocation in the enclosing scope;
+        /// enclosing writes before it reach this scope's uses.
+        /// </summary>
+        public int EnclosingCallSite { get; }
 
         public CancellationToken CancellationToken { get; }
 
@@ -1693,10 +1745,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             return true;
         }
-
-        /// <summary>
-        /// The expression that most recently wrote the local before <paramref name="position"/>.
-        /// </summary>
         public ExpressionSyntax? FindReachingWrite(ISymbol local, int position)
         {
             ExpressionSyntax? best = null;
@@ -1724,6 +1772,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     best = right;
                     bestPosition = writePosition;
                 }
+            }
+
+            // A local function captures enclosing locals: writes in the enclosing
+            // scope before the invocation site reach uses inside the function.
+            if (EnclosingLocals != null && EnclosingCallSite >= 0 &&
+                !_scope.Span.Contains(local.DeclaringSyntaxReferences
+                    .Select(r => r.Span).DefaultIfEmpty().Min()))
+            {
+                var enclosingWrite = EnclosingLocals.FindReachingWrite(local, EnclosingCallSite);
+                if (enclosingWrite != null && enclosingWrite.SpanStart > bestPosition)
+                    best = enclosingWrite;
             }
 
             return best;
@@ -2061,9 +2120,35 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 };
             }
 
+            // var q = p.IsRequired() — a fluent call that returns the same builder
+            // preserves the receiver's tracked target.
+            if (initializer.Expression is MemberAccessExpressionSyntax fluentAccess &&
+                fluentAccess.Expression is IdentifierNameSyntax fluentRoot &&
+                IsBuilderPreservingFluent(initializer, fluentAccess.Name.Identifier.Text))
+            {
+                var target = SemanticModel.GetSymbolInfo(fluentRoot, CancellationToken).Symbol;
+                if (target is ILocalSymbol)
+                    return ResolveLocal(target, fluentRoot.SpanStart, visiting);
+            }
+
             return LocalResolution.NotTracked;
         }
+
+        /// <summary>
+        /// Whether a call returns an EF builder without changing the tracked target:
+        /// fluent methods like IsRequired/HasMaxLength return the receiver's builder.
+        /// </summary>
+        private bool IsBuilderPreservingFluent(InvocationExpressionSyntax invocation, string methodName)
+        {
+            // Target-changing calls are handled before this point.
+            if (methodName is "Property" or "OwnsOne" or "OwnsMany" or "Entity" or "Properties" or "Ignore")
+                return false;
+
+            var returnType = SemanticModel.GetTypeInfo(invocation, CancellationToken).Type;
+            return IsEfBuilderType(returnType);
+        }
     }
+
 
     private static PropertyContext ResolvePropertyContext(
         InvocationExpressionSyntax propertyCall,
@@ -2214,7 +2299,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     /// <summary>
     /// The context a builder argument carries into a helper call: an owned-
     /// navigation builder parameter resolves to its owned context, an entity-
-    /// builder lambda parameter to its entity.
+    /// builder lambda parameter to its entity, a tracked local to its write.
     /// </summary>
     private static PropertyContext? ResolveArgumentBuilderContext(
         ExpressionSyntax expression,
@@ -2222,14 +2307,34 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         CancellationToken cancellationToken)
     {
         var root = ExtractRootIdentifier(expression);
-        if (root == null ||
-            locals.SemanticModel.GetSymbolInfo(root, cancellationToken).Symbol
-                is not IParameterSymbol parameter)
-        {
+        if (root == null)
             return null;
+
+        var symbol = locals.SemanticModel.GetSymbolInfo(root, cancellationToken).Symbol;
+        if (symbol is IParameterSymbol parameter)
+            return ResolveLambdaParameterContext(parameter, locals, cancellationToken);
+
+        // A local holding an owned-navigation builder (var total = Entity<Order>()
+        //     .OwnsOne(o => o.Total); ConfigureMoney(total)) carries its owned
+        // context into the helper.
+        if (symbol is ILocalSymbol local &&
+            locals.ResolveLocal(local, expression.SpanStart) is { } resolution)
+        {
+            if (resolution.Kind == LocalKind.Owned)
+            {
+                return new PropertyContext
+                {
+                    OwnedOwner = resolution.OwnedOwner,
+                    OwnedNavigation = resolution.OwnedNavigation,
+                    IsShared = resolution.IsShared
+                };
+            }
+
+            if (resolution.Kind == LocalKind.Entity && resolution.EntityType != null)
+                return new PropertyContext { EntityType = resolution.EntityType, IsShared = resolution.IsShared };
         }
 
-        return ResolveLambdaParameterContext(parameter, locals, cancellationToken);
+        return null;
     }
 
     private static PropertyContext ResolveOwnedContext(

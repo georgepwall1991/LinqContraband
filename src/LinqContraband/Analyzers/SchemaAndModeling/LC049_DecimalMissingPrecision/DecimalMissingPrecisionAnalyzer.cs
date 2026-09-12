@@ -161,7 +161,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     // OwnsOne calls and collection navigations are unaffected.
                     var explicitlyOwned = scan.OwnedEntities.Contains(ownedType);
                     var isCollection = !SymbolEqualityComparer.Default.Equals(ownedType, propertyType);
-                    if (!explicitlyOwned && !isCollection && property.SetMethod == null)
+                    // EF convention discovery requires a public getter and a setter
+                    // (any accessibility); private-get or getter-only navigations map
+                    // nothing. Explicit OwnsOne calls and collections are unaffected.
+                    if (!explicitlyOwned && !isCollection &&
+                        (property.SetMethod == null ||
+                         property.GetMethod == null ||
+                         property.GetMethod.DeclaredAccessibility != Accessibility.Public))
                         continue;
 
 
@@ -274,7 +280,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 if (property.DeclaredAccessibility != Accessibility.Public) continue;
                 if (!IsDecimal(property.Type)) continue;
                 if (HasPrecisionSuppressingAttribute(property)) continue;
-                if (scan.IgnoredConventionTypes.Contains(property.Type)) continue;
+                // IgnoreAny<decimal>() removes the type from convention mapping —
+                // unless an explicit Property() call maps it anyway.
+                if (IsConventionIgnored(property.Type, scan) &&
+                    !IsExplicitlyIncluded(scan, entityType, current, property, isDbSetEntity, isOwned, dbSetEntities))
+                    continue;
                 if (scan.AmbiguousConfiguredNames.Contains(property.Name)) continue;
 
                 // Properties<decimal>() conventions cover decimal AND decimal? properties;
@@ -505,6 +515,85 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         return scan.IgnoredProperties.Contains(key) || scan.ConfiguredProperties.Contains(key);
     }
 
+    private static bool IsConventionIgnored(ITypeSymbol type, ConfigurationScan scan)
+    {
+        // IgnoreAny<decimal>() excludes decimal? from convention mapping too.
+        var normalized = IsNullableDecimal(type) && type is INamedTypeSymbol named
+            ? named.TypeArguments[0]
+            : type;
+
+        return normalized is INamedTypeSymbol namedType &&
+               scan.IgnoredConventionTypes.Contains(namedType);
+    }
+
+    private static bool IsExplicitlyIncluded(
+        ConfigurationScan scan,
+        INamedTypeSymbol entityType,
+        INamedTypeSymbol declaringType,
+        IPropertySymbol property,
+        bool isDbSetEntity,
+        bool isOwned,
+        HashSet<INamedTypeSymbol> dbSetEntities)
+    {
+        if (scan.AmbiguousIncludedNames.Contains(property.Name))
+            return true;
+
+        if (isDbSetEntity)
+        {
+            if (scan.IncludedProperties.Contains(GetPropertyKey(entityType, property.Name)) ||
+                scan.IncludedProperties.Contains(GetPropertyKey(declaringType, property.Name)))
+                return true;
+
+            var overridden = property.OverriddenProperty;
+            while (overridden != null)
+            {
+                if (IsTypeInModel(scan, overridden.ContainingType, dbSetEntities) &&
+                    scan.IncludedProperties.Contains(GetPropertyKey(overridden.ContainingType, overridden.Name)))
+                    return true;
+
+                overridden = overridden.OverriddenProperty;
+            }
+
+            if (IsTypeInModel(scan, declaringType, dbSetEntities))
+            {
+                foreach (var entity in dbSetEntities)
+                {
+                    if (SymbolEqualityComparer.Default.Equals(entity, declaringType))
+                        continue;
+
+                    var current = entity.BaseType;
+                    while (current != null && current.SpecialType != SpecialType.System_Object)
+                    {
+                        if (SymbolEqualityComparer.Default.Equals(current, declaringType))
+                        {
+                            if (scan.IncludedProperties.Contains(GetPropertyKey(entity, property.Name)))
+                                return true;
+                            break;
+                        }
+
+                        current = current.BaseType;
+                    }
+                }
+            }
+        }
+
+        if (isOwned && scan.OwnedUsages.TryGetValue(entityType, out var usages))
+        {
+            foreach (var (owner, navigation) in usages)
+            {
+                if (scan.IncludedProperties.Contains(GetOwnedPropertyKey(owner, navigation, property.Name)))
+                    return true;
+
+                var declaringOwner = FindNavigationDeclaringType(owner, navigation);
+                if (declaringOwner != null &&
+                    scan.IncludedProperties.Contains(GetOwnedPropertyKey(declaringOwner, navigation, property.Name)))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
     private static bool HasNotMappedAttribute(ISymbol symbol)
     {
         foreach (var attribute in symbol.GetAttributes())
@@ -543,6 +632,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             new(System.StringComparer.Ordinal);
 
         public HashSet<string> AmbiguousConfiguredNames { get; } =
+            new(System.StringComparer.Ordinal);
+
+        // Explicit Property() calls map a property even when IgnoreAny<T>()
+        // excludes its CLR type from convention discovery.
+        public HashSet<string> IncludedProperties { get; } =
+            new(System.StringComparer.Ordinal);
+
+        public HashSet<string> AmbiguousIncludedNames { get; } =
             new(System.StringComparer.Ordinal);
 
 
