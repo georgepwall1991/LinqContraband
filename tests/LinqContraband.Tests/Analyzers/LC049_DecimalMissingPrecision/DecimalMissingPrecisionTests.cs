@@ -5921,4 +5921,142 @@ namespace NsB
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestInnocent_NullForgivingMetadataChain_ShouldNotTrigger()
+    {
+        // The ! operator is transparent to provenance: FindEntityType(...)!.
+        // FindProperty("Price")!.SetPrecision scopes to Order.Price.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Model.FindEntityType(typeof(Order))!.FindProperty(""Price"")!.SetPrecision(18);
+            modelBuilder.Model.FindEntityType(typeof(Order))!.FindProperty(""Price"")!.SetScale(4);
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ParenthesizedBuilderWrite_ShouldNotTrigger()
+    {
+        // var order = (modelBuilder.Entity<Order>()); keeps the builder's
+        // provenance through the parentheses.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var order = (modelBuilder.Entity<Order>());
+            order.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_GetterOnlyNavigationNotMappedBySiblingOwnsOne_ShouldNotTrigger()
+    {
+        // Total is explicitly owned and configured; Computed is a getter-only
+        // reference EF never maps. Only Total's usage counts.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total, b =>
+                b.Property(m => m.Amount).HasPrecision(18, 4));
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+        public Money Computed => Total;
+    }
+
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_IgnoreNavigationClearsOwnedConfiguration_ShouldTrigger()
+    {
+        // Ignore(Total) discards the owned mapping and its configuration; the
+        // second OwnsOne recreates it without precision.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total, b =>
+                b.Property(m => m.Amount).HasPrecision(18, 4));
+            modelBuilder.Entity<Order>().Ignore(o => o.Total);
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_PerUsageFacetRemovalKeepsAttribute_ShouldNotTrigger()
+    {
+        // Each owned usage is a distinct column: Total loses precision, SubTotal
+        // loses scale — neither usage removed every facet the attribute
+        // supplies, so [Precision] still covers both.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total, b =>
+                b.Property(m => m.Amount).Metadata.SetPrecision(null));
+            modelBuilder.Entity<Order>().OwnsOne(o => o.SubTotal, b =>
+                b.Property(m => m.Amount).Metadata.SetScale(null));
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+        public Money SubTotal { get; set; }
+    }
+
+    public class Money
+    {
+        [Precision(18, 4)]
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }

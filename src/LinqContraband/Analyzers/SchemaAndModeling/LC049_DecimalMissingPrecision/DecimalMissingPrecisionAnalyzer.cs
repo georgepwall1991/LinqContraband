@@ -178,12 +178,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     // Implicit [Owned] discovery follows EF's reference-navigation
                     // convention: a getter-only reference maps nothing. Explicit
                     // OwnsOne calls and collection navigations are unaffected.
-                    var explicitlyOwned = scan.OwnedEntities.Contains(ownedType);
                     var isCollection = !SymbolEqualityComparer.Default.Equals(ownedType, propertyType);
                     // EF convention discovery requires a public getter and a setter
                     // (any accessibility); private-get or getter-only navigations map
-                    // nothing. Explicit OwnsOne calls and collections are unaffected.
-                    if (!explicitlyOwned && !isCollection &&
+                    // nothing. Only an explicit OwnsOne/OwnsMany on THIS navigation
+                    // bypasses the check — another navigation owning the same CLR
+                    // type does not map a computed reference.
+                    if (!explicitlyMappedNavigation && !isCollection &&
                         (property.SetMethod == null ||
                          property.GetMethod == null ||
                          property.GetMethod.DeclaredAccessibility != Accessibility.Public))
@@ -584,12 +585,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     scan.RemovedFacets.Contains(
                         GetPropertyKey(entityType, property.Name) + "|" + facet) ||
                     scan.RemovedFacets.Contains(
-                        GetPropertyKey(declaringType, property.Name) + "|" + facet) ||
-                    // Owned usages record removals under owner|navigation|property.
+                        GetPropertyKey(declaringType, property.Name) + "|" + facet)) ||
+                    // Owned usages record removals under owner|navigation|property;
+                    // each usage is a distinct column, so a single usage must
+                    // remove every supplied facet to defeat the attribute.
                     (scan.OwnedUsages.TryGetValue(entityType, out var usages) &&
-                     usages.Any(usage => scan.RemovedFacets.Contains(
-                         GetOwnedPropertyKey(usage.Owner, usage.Navigation, property.Name) +
-                         "|" + facet))));
+                     usages.Any(usage => suppliedFacets.All(facet =>
+                         scan.RemovedFacets.Contains(
+                             GetOwnedPropertyKey(usage.Owner, usage.Navigation, property.Name) +
+                             "|" + facet))));
                 if (!defeated)
                     return true;
             }
@@ -652,21 +656,27 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
     {
         var entityKey = GetPropertyKey(entityType, propertyName);
         var declaringKey = GetPropertyKey(declaringType, propertyName);
-        var ownedKeys = scan.OwnedUsages.TryGetValue(entityType, out var usages)
-            ? usages.Select(u => GetOwnedPropertyKey(u.Owner, u.Navigation, propertyName))
-            : Enumerable.Empty<string>();
-        foreach (var facet in facets)
+        var facetList = facets as IList<string> ?? facets.ToList();
+        var removed = facetList.All(facet =>
+            scan.RemovedFacets.Contains(entityKey + "|" + facet) ||
+            scan.RemovedFacets.Contains(declaringKey + "|" + facet));
+        if (removed)
+            return true;
+
+        // Each owned usage is a distinct column: one usage must remove every
+        // facet; removals across usages do not combine.
+        if (scan.OwnedUsages.TryGetValue(entityType, out var usages))
         {
-            var removed = scan.RemovedFacets.Contains(entityKey + "|" + facet) ||
-                          scan.RemovedFacets.Contains(declaringKey + "|" + facet) ||
-                          ownedKeys.Any(k => scan.RemovedFacets.Contains(k + "|" + facet));
-            if (!removed)
-                return false;
+            foreach (var usage in usages)
+            {
+                var key = GetOwnedPropertyKey(usage.Owner, usage.Navigation, propertyName);
+                if (facetList.All(facet => scan.RemovedFacets.Contains(key + "|" + facet)))
+                    return true;
+            }
         }
 
-        return true;
+        return false;
     }
-
     private static bool IsConfiguredOrIgnored(ConfigurationScan scan, INamedTypeSymbol entityType, string propertyName)
     {
         var key = GetPropertyKey(entityType, propertyName);

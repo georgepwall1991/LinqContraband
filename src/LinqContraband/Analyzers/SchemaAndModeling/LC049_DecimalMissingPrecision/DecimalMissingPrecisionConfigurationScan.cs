@@ -1681,6 +1681,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 scan.ConfiguredProperties.Remove(key);
                 scan.IncludedProperties.Remove(key);
                 RemoveKeysWithPrefix(scan.ConfiguredFacets, key + "|");
+                // Ignoring a navigation discards its owned mapping: descendant
+                // configuration (Order|Total|Amount) goes with it.
+                RemoveKeysWithPrefix(scan.ConfiguredProperties, key + "|");
+                RemoveKeysWithPrefix(scan.IgnoredProperties, key + "|");
+                RemoveKeysWithPrefix(scan.IncludedProperties, key + "|");
+                RemoveKeysWithPrefix(scan.RemovedFacets, key + "|");
             }
         }
         else
@@ -2235,6 +2241,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     continue;
                 case ParenthesizedExpressionSyntax parenthesized:
                     current = parenthesized.Expression;
+                    continue;
+                case PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } suppression:
+                    current = suppression.Operand;
                     continue;
                 default:
                     return null;
@@ -2846,6 +2855,26 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             bool modelBuilderOnly,
             HashSet<ISymbol> visiting)
         {
+            // Transparent wrappers carry no provenance: (b.Entity<Order>()) and
+            // b.Entity<Order>()! resolve to the same write.
+            while (true)
+            {
+                if (write is ParenthesizedExpressionSyntax parenthesized)
+                {
+                    write = parenthesized.Expression;
+                    continue;
+                }
+
+                if (write is PostfixUnaryExpressionSyntax
+                    { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } suppression)
+                {
+                    write = suppression.Operand;
+                    continue;
+                }
+
+                break;
+            }
+
             if (write is IdentifierNameSyntax identifier)
             {
                 // Resolve the aliased symbol at the CAPTURE position, not the
@@ -3634,6 +3663,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     continue;
                 case ParenthesizedExpressionSyntax parenthesized:
                     current = parenthesized.Expression;
+                    continue;
+                case PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } suppression:
+                    current = suppression.Operand;
                     continue;
                 case IdentifierNameSyntax identifier:
                     return identifier;
