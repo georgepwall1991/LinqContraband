@@ -158,8 +158,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
     private static INamedTypeSymbol? ResolveOwnedElementType(INamedTypeSymbol propertyType)
     {
         // OwnsMany navigations are collections; the owned type is the element type.
+        // Check the type itself first: IEnumerable<Money> does not appear in its own
+        // AllInterfaces.
         if (propertyType.IsGenericType)
         {
+            if (propertyType.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T &&
+                propertyType.TypeArguments[0] is INamedTypeSymbol directElement)
+                return directElement;
+
             var enumerable = propertyType.AllInterfaces.FirstOrDefault(
                 i => i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T);
             if (enumerable?.TypeArguments.Length == 1 &&
@@ -210,11 +216,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 if (HasPrecisionSuppressingAttribute(property)) continue;
                 if (scan.AmbiguousConfiguredNames.Contains(property.Name)) continue;
 
-                // Properties<decimal>() and Properties<decimal?>() conventions cover
-                // exactly their own CLR type.
-                if (IsNullableDecimal(property.Type)
-                        ? scan.GlobalNullableDecimalConfigured
-                        : scan.GlobalDecimalConfigured)
+                // Properties<decimal>() conventions cover decimal AND decimal? properties;
+                // Properties<decimal?>() covers only nullable decimals.
+                if (scan.GlobalDecimalConfigured ||
+                    (IsNullableDecimal(property.Type) && scan.GlobalNullableDecimalConfigured))
                     continue;
                 var configured = false;
                 if (isDbSetEntity)

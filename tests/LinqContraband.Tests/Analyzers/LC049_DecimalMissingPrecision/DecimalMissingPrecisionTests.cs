@@ -60,6 +60,7 @@ namespace Microsoft.EntityFrameworkCore
         public void ApplyConfiguration<T>(IEntityTypeConfiguration<T> configuration) where T : class {}
         public void ApplyConfiguration<T>() where T : class {}
         public void ApplyConfigurationsFromAssembly(System.Reflection.Assembly assembly) {}
+        public void ApplyConfigurationsFromAssembly(System.Reflection.Assembly assembly, Func<Type, bool> predicate) {}
     }
 
     public class ModelConfigurationBuilder
@@ -1544,6 +1545,164 @@ namespace NsB
 
     [Owned]
 " + MoneyEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+    [Fact]
+    public async Task TestInnocent_DecimalConventionCoversNullable()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Properties<decimal>().HavePrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal? Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ApplyConfigurationWithEntityTypeArg_ShouldNotTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfiguration<Order>(new OrderConfiguration());
+        }
+    }
+
+" + OrderEntity + @"
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_AssemblyPredicateExcludesConfig_StillTriggers()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfigurationsFromAssembly(typeof(MyDbContext).Assembly,
+                t => t == typeof(OtherConfiguration));
+        }
+    }
+
+" + OrderEntityMarked + @"
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class OtherConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_ForeignAssemblyDoesNotApplyLocalConfig()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfigurationsFromAssembly(typeof(System.Uri).Assembly);
+        }
+    }
+
+" + OrderEntityMarked + @"
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_OwnsOneInsideEntityCallback_ShouldTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>(b => b.OwnsOne(o => o.Total));
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+" + MoneyEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_OwnsManyIEnumerable_ShouldTrigger()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsMany(o => o.Lines);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public System.Collections.Generic.IEnumerable<Line> Lines { get; set; }
+    }
+
+    public class Line
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);

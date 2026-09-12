@@ -345,8 +345,22 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         SemanticModel semanticModel,
         CancellationToken cancellationToken)
     {
-        // modelBuilder.ApplyConfiguration(new OrderConfiguration())
-        // modelBuilder.ApplyConfiguration<OrderConfiguration>()
+        // The configuration class always comes from the argument's type:
+        //   ApplyConfiguration(new OrderConfiguration())
+        //   ApplyConfiguration<Order>(new OrderConfiguration())  // generic arg is the ENTITY
+        //   ApplyConfiguration<OrderConfiguration>()             // no argument
+        if (invocation.ArgumentList.Arguments.Count >= 1)
+        {
+            var argumentType = semanticModel
+                .GetTypeInfo(invocation.ArgumentList.Arguments[0].Expression, cancellationToken)
+                .Type as INamedTypeSymbol;
+            if (argumentType != null && argumentType.TypeKind != TypeKind.Error)
+                scan.AppliedConfigTypes.Add(argumentType);
+            else
+                scan.AppliesAllConfigurations = true;
+            return;
+        }
+
         if (invocation.Expression is MemberAccessExpressionSyntax memberAccess &&
             memberAccess.Name is GenericNameSyntax generic &&
             generic.TypeArgumentList.Arguments.Count == 1)
@@ -360,19 +374,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return;
         }
 
-        if (invocation.ArgumentList.Arguments.Count == 1 &&
-            invocation.ArgumentList.Arguments[0].Expression is ObjectCreationExpressionSyntax creation)
-        {
-            var configType = ResolveTypeSyntax(creation.Type, compilationModel,
-                semanticModel, cancellationToken);
-            if (configType != null)
-                scan.AppliedConfigTypes.Add(configType);
-            else
-                scan.AppliesAllConfigurations = true;
-            return;
-        }
-
-        // Implicit object creation (new()) or an unresolvable argument: stay conservative.
+        // Unresolvable shape: stay conservative.
         scan.AppliesAllConfigurations = true;
     }
 
@@ -383,9 +385,52 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         SemanticModel semanticModel,
         CancellationToken cancellationToken)
     {
-        // modelBuilder.ApplyConfigurationsFromAssembly(typeof(Order).Assembly)
-        if (invocation.ArgumentList.Arguments.Count >= 1 &&
-            invocation.ArgumentList.Arguments[0].Expression is TypeOfExpressionSyntax typeOf &&
+        if (invocation.ArgumentList.Arguments.Count == 0)
+        {
+            scan.AppliedAssemblies.Add(compilationModel.Compilation.Assembly);
+            return;
+        }
+
+        // A predicate filters which configurations apply; extract the types it names.
+        //   ApplyConfigurationsFromAssembly(asm, t => t == typeof(OtherConfig))
+        if (invocation.ArgumentList.Arguments.Count >= 2)
+        {
+            var predicate = invocation.ArgumentList.Arguments[1].Expression;
+            var named = predicate.DescendantNodesAndSelf().OfType<TypeOfExpressionSyntax>().ToList();
+            if (named.Count == 0)
+            {
+                // Unanalyzable predicate: assume everything in the assembly applies.
+                AddAssemblyArgument(invocation.ArgumentList.Arguments[0].Expression,
+                    compilationModel, scan, semanticModel, cancellationToken);
+                return;
+            }
+
+            foreach (var typeOf in named)
+            {
+                var configType = ResolveTypeSyntax(typeOf.Type, compilationModel,
+                    semanticModel, cancellationToken);
+                if (configType != null)
+                    scan.AppliedConfigTypes.Add(configType);
+            }
+
+            return;
+        }
+
+        AddAssemblyArgument(invocation.ArgumentList.Arguments[0].Expression,
+            compilationModel, scan, semanticModel, cancellationToken);
+    }
+
+    private static void AddAssemblyArgument(
+        ExpressionSyntax expression,
+        CompilationModel compilationModel,
+        ConfigurationScan scan,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        // typeof(SomeType).Assembly — unwrap the member access to the typeof operand.
+        if (expression is MemberAccessExpressionSyntax memberAccess &&
+            memberAccess.Name.Identifier.Text == "Assembly" &&
+            memberAccess.Expression is TypeOfExpressionSyntax typeOf &&
             ResolveTypeSyntax(typeOf.Type, compilationModel, semanticModel, cancellationToken) is
                 { ContainingAssembly: { } assembly })
         {
@@ -393,8 +438,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return;
         }
 
-        // Assembly.GetExecutingAssembly() and friends: assume the current assembly.
-        scan.AppliedAssemblies.Add(compilationModel.Compilation.Assembly);
+        // A bare typeof(SomeType) is not an assembly; anything else (variables,
+        // Assembly.GetExecutingAssembly(), ...) resolves to the current assembly.
+        if (expression is not TypeOfExpressionSyntax)
+            scan.AppliedAssemblies.Add(compilationModel.Compilation.Assembly);
     }
 
     private static InvocationExpressionSyntax? FindCallInReceiverChain(
@@ -596,6 +643,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             if (symbol != null && builderLocals.EntityLocals.TryGetValue(symbol, out var localEntity))
                 return localEntity;
         }
+
+        // modelBuilder.Entity<Order>(b => b.OwnsOne(o => o.Total)): the callback
+        // parameter's owner is the enclosing Entity<Order> call.
+        var enclosingEntityCall = FindEnclosingEntityCall(ownsCall);
+        if (enclosingEntityCall != null)
+            return ResolveEntityTypeArgument(enclosingEntityCall, compilationModel,
+                semanticModel, cancellationToken);
 
         return configuredEntityType;
     }
