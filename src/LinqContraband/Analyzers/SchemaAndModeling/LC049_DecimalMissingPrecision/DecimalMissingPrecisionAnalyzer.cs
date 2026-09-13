@@ -359,7 +359,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     property.GetMethod.DeclaredAccessibility != Accessibility.Public) continue;
                 if (property.DeclaredAccessibility != Accessibility.Public) continue;
                 if (!IsDecimal(property.Type)) continue;
-                if (HasPrecisionSuppressingAttribute(property, scan, entityType, current)) continue;
+                if (!isOwned &&
+                    HasPrecisionSuppressingAttribute(property, scan, entityType, current)) continue;
                 // [NotMapped] suppresses convention mapping, but an explicit
                 // Property() call maps the property anyway — fluent wins.
                 if (HasNotMappedAttributeInChain(property) &&
@@ -389,10 +390,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     continue;
                 // Iterating one entity's metadata configures all of its decimals —
                 // including inherited ones shared with mapped derived entities.
-                // A later per-property removal of every supplied facet defeats it.
                 var bulkConfigured = scan.ConfiguredEntityDecimals.Contains(entityType) ||
                     (scan.ConfiguredEntityDecimals.Contains(current) &&
-                     IsTypeInModel(scan, current, modelEntities));
+                     IsTypeInModel(scan, current, modelEntities) &&
+                     !detached);
                 if (bulkConfigured)
                 {
                     var bulkType = scan.ConfiguredEntityDecimals.Contains(entityType)
@@ -438,9 +439,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     if (!configured && !detached)
                         configured = IsConfiguredOnHierarchy(scan, current, property.Name, modelEntities);
                 }
-
                 if (!configured && isOwned)
-                    configured = IsOwnedPropertyConfigured(entityType, property.Name, scan);
+                    configured = IsOwnedPropertyConfigured(entityType, property, scan);
                 if (configured) continue;
 
                 var location = property.Locations.Length > 0 ? property.Locations[0] : null;
@@ -466,17 +466,26 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             current = current.BaseType;
         }
     }
-
     private static bool IsOwnedPropertyConfigured(
         INamedTypeSymbol ownedType,
-        string propertyName,
+        IPropertySymbol property,
         ConfigurationScan scan)
     {
+        var propertyName = property.Name;
+
         // Each owned navigation produces a separate EF mapping; the property is only
-        // fully configured when every usage configures it.
+        // fully configured when every usage configures it — by fluent calls or by
+        // an attribute the usage did not remove.
         if (!scan.OwnedUsages.TryGetValue(ownedType, out var usages) || usages.Count == 0)
             return false;
 
+        var attributeFacets = AttributeSuppliedFacets(property);
+        for (var overridden = property.OverriddenProperty;
+             overridden != null && attributeFacets.Length == 0;
+             overridden = overridden.OverriddenProperty)
+        {
+            attributeFacets = AttributeSuppliedFacets(overridden);
+        }
         // An IEntityTypeConfiguration<Money> configures the owned type directly;
         // its key carries no owner or navigation. A usage whose removals cleared
         // every facet still needs configuration.
@@ -504,6 +513,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             var declaringOwner = FindNavigationDeclaringType(owner, navigation);
             if (declaringOwner != null &&
                 IsOwnedUsageConfigured(scan, declaringOwner, navigation, propertyName))
+                continue;
+
+            // The attribute covers this usage unless the usage removed every
+            // facet the attribute supplies.
+            var usageKey = GetOwnedPropertyKey(owner, navigation, propertyName);
+            var attributeCovered = attributeFacets.Length > 0 &&
+                !attributeFacets.All(facet =>
+                    scan.RemovedFacets.Contains(usageKey + "|" + facet));
+            if (attributeCovered)
                 continue;
 
             return false;
@@ -645,15 +663,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     scan.RemovedFacets.Contains(
                         GetPropertyKey(entityType, property.Name) + "|" + facet) ||
                     scan.RemovedFacets.Contains(
-                        GetPropertyKey(declaringType, property.Name) + "|" + facet)) ||
-                    // Owned usages record removals under owner|navigation|property;
-                    // each usage is a distinct column, so a single usage must
-                    // remove every supplied facet to defeat the attribute.
-                    (scan.OwnedUsages.TryGetValue(entityType, out var usages) &&
-                     usages.Any(usage => suppliedFacets.All(facet =>
-                         scan.RemovedFacets.Contains(
-                             GetOwnedPropertyKey(usage.Owner, usage.Navigation, property.Name) +
-                             "|" + facet))));
+                        GetPropertyKey(declaringType, property.Name) + "|" + facet));
                 if (!defeated)
                     return true;
             }

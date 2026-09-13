@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Threading;
 using Microsoft.CodeAnalysis;
@@ -775,6 +776,55 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         method = method?.PartialImplementationPart ?? method;
 
         var isLocalFunction = method?.MethodKind == MethodKind.LocalFunction;
+
+        // A PropertyBuilder receiver (builder.Property(o => o.Price).ConfigureMoney())
+        // configures that property even when the helper's body lives in a
+        // referenced assembly; the helper may rename it, so assume it does.
+        Dictionary<ISymbol, PropertyContext>? parameterEntities = null;
+        HashSet<ISymbol>? unrootedParameters = null;
+        var parameters = method?.OriginalDefinition.Parameters ??
+            default(ImmutableArray<IParameterSymbol>);
+        var offset = resolved?.ReducedFrom != null ? 1 : 0;
+
+        if (offset == 1 &&
+            invocation.Expression is MemberAccessExpressionSyntax receiverAccess &&
+            parameters.Length > 0 &&
+            locals.IsBuilderRootedExpression(receiverAccess.Expression))
+        {
+            if (TryResolvePropertyBuilderTarget(receiverAccess.Expression, locals,
+                    cancellationToken, out var receiverPropertyContext, out var receiverPropertyName) &&
+                receiverPropertyName != null)
+            {
+                RecordConfiguration(scan, receiverPropertyContext, receiverPropertyName,
+                    configured: true);
+            }
+            else
+            {
+                // An owned-navigation builder receiver (b.Entity<Order>()
+                //     .OwnsOne(o => o.Total).ConfigureMoney()) carries its owned
+                // context into the extension helper.
+                var receiverContext = ResolveArgumentBuilderContext(receiverAccess.Expression,
+                    locals, cancellationToken);
+                if (receiverContext != null)
+                {
+                    parameterEntities ??= new Dictionary<ISymbol, PropertyContext>(
+                        SymbolEqualityComparer.Default);
+                    parameterEntities[parameters[0]] = receiverContext;
+                }
+                else
+                {
+                    var receiverEntity = GetEntityTypeOfBuilder(receiverAccess.Expression, locals,
+                        cancellationToken);
+                    if (receiverEntity != null)
+                    {
+                        parameterEntities ??= new Dictionary<ISymbol, PropertyContext>(
+                            SymbolEqualityComparer.Default);
+                        parameterEntities[parameters[0]] = new PropertyContext { EntityType = receiverEntity };
+                    }
+                }
+            }
+        }
+
         if (method == null ||
             (method.MethodKind != MethodKind.Ordinary && !isLocalFunction) ||
             method.DeclaringSyntaxReferences.Length == 0 ||
@@ -819,51 +869,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         // Map each builder argument to the helper parameter that receives it, so a
         // shared helper configures the right entity per parameter.
-        Dictionary<ISymbol, PropertyContext>? parameterEntities = null;
-        HashSet<ISymbol>? unrootedParameters = null;
-        var parameters = method.OriginalDefinition.Parameters;
-        var offset = resolved?.ReducedFrom != null ? 1 : 0;
-
-        if (offset == 1 &&
-            invocation.Expression is MemberAccessExpressionSyntax receiverAccess &&
-            parameters.Length > 0 &&
-            locals.IsBuilderRootedExpression(receiverAccess.Expression))
-        {
-            // A PropertyBuilder receiver (builder.Property(o => o.Price).ConfigureMoney())
-            // configures that property; the helper may rename it, so assume it does.
-            if (TryResolvePropertyBuilderTarget(receiverAccess.Expression, locals,
-                    cancellationToken, out var receiverPropertyContext, out var receiverPropertyName) &&
-                receiverPropertyName != null)
-            {
-                RecordConfiguration(scan, receiverPropertyContext, receiverPropertyName,
-                    configured: true);
-            }
-            else
-            {
-                // An owned-navigation builder receiver (b.Entity<Order>()
-                //     .OwnsOne(o => o.Total).ConfigureMoney()) carries its owned
-                // context into the extension helper.
-                var receiverContext = ResolveArgumentBuilderContext(receiverAccess.Expression,
-                    locals, cancellationToken);
-                if (receiverContext != null)
-                {
-                    parameterEntities ??= new Dictionary<ISymbol, PropertyContext>(
-                        SymbolEqualityComparer.Default);
-                    parameterEntities[parameters[0]] = receiverContext;
-                }
-                else
-                {
-                    var receiverEntity = GetEntityTypeOfBuilder(receiverAccess.Expression, locals,
-                        cancellationToken);
-                    if (receiverEntity != null)
-                    {
-                        parameterEntities ??= new Dictionary<ISymbol, PropertyContext>(
-                            SymbolEqualityComparer.Default);
-                        parameterEntities[parameters[0]] = new PropertyContext { EntityType = receiverEntity };
-                    }
-                }
-            }
-        }
 
         var entityConflict = false;
         var argumentIndex = 0;
@@ -914,6 +919,18 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             // targets the owned navigation even though its root local is an entity
             // builder.
             var argumentContext = ResolveArgumentBuilderContext(expression, locals, cancellationToken);
+            // A forwarded bound parameter (Configure(order, invoice) →
+            // Inner(order, invoice)) keeps its caller-side binding.
+            if (argumentContext == null &&
+                expression is IdentifierNameSyntax boundIdentifier &&
+                locals.SemanticModel.GetSymbolInfo(boundIdentifier, cancellationToken)
+                    .Symbol is IParameterSymbol boundParameter &&
+                locals.ParameterEntities != null &&
+                locals.ParameterEntities.TryGetValue(boundParameter, out var forwarded))
+            {
+                argumentContext = forwarded;
+            }
+
             var argumentEntity = argumentContext?.EntityType
                 ?? GetEntityTypeOfBuilder(expression, locals, cancellationToken);
             if (parameterIndex < parameters.Length)

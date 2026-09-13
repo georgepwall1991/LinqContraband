@@ -7809,4 +7809,116 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
 
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
+    [Fact]
+    public async Task TestCrime_ForwardedHelperParameters_ShouldTrigger()
+    {
+        // Configure forwards both bound builders to Inner; only Invoice.Price
+        // is configured, so Order.Price warns.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            Configure(modelBuilder.Entity<Order>(), modelBuilder.Entity<Invoice>());
+        }
+
+        private static void Configure(EntityTypeBuilder order, EntityTypeBuilder invoice)
+        {
+            Inner(order, invoice);
+        }
+
+        private static void Inner(EntityTypeBuilder order, EntityTypeBuilder invoice)
+        {
+            invoice.Property(""Price"").HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_PerUsageAttributeCoverage_ShouldNotTrigger()
+    {
+        // [Precision] on Money.Amount covers usage Total; usage Subtotal removes
+        // the facets but configures HasColumnType — both usages are covered.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total);
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Subtotal, b =>
+            {
+                var p = b.Property(m => m.Amount).Metadata;
+                p.SetPrecision(null);
+                p.SetScale(null);
+                b.Property(m => m.Amount).HasColumnType(""money"");
+            });
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+        public Money Subtotal { get; set; }
+    }
+
+    public class Money
+    {
+        [Precision(18, 4)]
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_DetachedDerivedDoesNotInheritBulkConfiguration_ShouldTrigger()
+    {
+        // Iterating Base's metadata configures Base.Price; Derived is detached,
+        // so its independently mapped Price still warns.
+        var test = Usings + Mocks + @"
+        public DbSet<Base> Bases { get; set; }
+        public DbSet<Derived> Deriveds { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Derived>().HasBaseType(null);
+            foreach (var p in modelBuilder.Entity<Base>().Metadata.GetProperties())
+            {
+                p.SetPrecision(18);
+                p.SetScale(4);
+            }
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Derived : Base
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
 }
