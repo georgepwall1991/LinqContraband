@@ -398,12 +398,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         {
                             // EF runs [EntityTypeConfiguration] once, when the
                             // entity is first added to the model: a DbSet already
-                            // mapped it, so only an Ignore-removal or a first
-                            // explicit mapping re-runs the attribute.
+                            // mapped it, so only an Ignore-removal, a [NotMapped]
+                            // remap, or a first explicit mapping re-runs it.
                             var wasIgnored = scan.IgnoredEntities.Remove(mapped.Type);
                             scan.ExplicitEntities.Add(mapped.Type);
                             var firstMapping = scan.ModelEntities.Add(mapped.Type);
-                            if (!wasIgnored && !firstMapping)
+                            if (!wasIgnored && !firstMapping &&
+                                !HasNotMappedAttribute(mapped.Type))
                             {
                                 FollowCallbackArguments(invocation, locals, compilationModel,
                                     scan, semanticModel, cancellationToken);
@@ -684,6 +685,32 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     }
 
     /// <summary>
+    /// EF Core ships many PropertyBuilder extensions that configure facets
+    /// unrelated to precision (HasDefaultValue, HasColumnName, ...). A
+    /// metadata-only helper is assumed to configure precision; these known
+    /// framework methods are not.
+    /// </summary>
+    private static bool IsKnownNonPrecisionExtension(IMethodSymbol? method)
+    {
+        if (method == null)
+            return false;
+
+        var ns = method.ContainingNamespace?.ToDisplayString();
+        if (ns == null ||
+            !(ns == "Microsoft.EntityFrameworkCore" ||
+              ns.StartsWith("Microsoft.EntityFrameworkCore.", StringComparison.Ordinal)))
+            return false;
+
+        return method.Name is "HasDefaultValue" or "HasDefaultValueSql" or
+            "HasColumnName" or "HasComment" or "HasMaxLength" or
+            "IsUnicode" or "IsFixedLength" or "IsRequired" or
+            "HasSentinel" or "HasValueGenerator" or "ValueGeneratedOnAdd" or
+            "ValueGeneratedNever" or "ValueGeneratedOnUpdate" or
+            "HasField" or "HasAnnotation" or "HasComputedColumnSql" or
+            "IsRowVersion" or "IsConcurrencyToken";
+    }
+
+    /// <summary>
     /// Follows calls into source-visible helper methods when the model builder (or a
     /// builder derived from it) escapes as an argument or receiver — e.g.
     /// ConfigurePrice(modelBuilder) or order.ConfigurePrice().
@@ -777,6 +804,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         var isLocalFunction = method?.MethodKind == MethodKind.LocalFunction;
 
+
         // A PropertyBuilder receiver (builder.Property(o => o.Price).ConfigureMoney())
         // configures that property even when the helper's body lives in a
         // referenced assembly; the helper may rename it, so assume it does.
@@ -789,6 +817,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (offset == 1 &&
             invocation.Expression is MemberAccessExpressionSyntax receiverAccess &&
             parameters.Length > 0 &&
+            !IsKnownNonPrecisionExtension(method) &&
             locals.IsBuilderRootedExpression(receiverAccess.Expression))
         {
             if (TryResolvePropertyBuilderTarget(receiverAccess.Expression, locals,
@@ -1952,8 +1981,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return;
         }
 
-        if (!removesConfiguration)
+        // An unfiltered model-wide removal (GetEntityTypes() → GetProperties() →
+        // SetPrecision(null)) clears the facet on every decimal property.
+        if (removesConfiguration)
+        {
+            foreach (var facet in facets)
+                scan.GlobalRemovedFacets.Add(facet);
+        }
+        else
+        {
             scan.GlobalDecimalOpaque = true;
+        }
     }
 
     /// <summary>
@@ -3157,10 +3195,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 }
             }
 
-            // Every lambda that is not a local initializer is conservatively live:
-            // EF callbacks, immediately invoked lambdas, and delegates handed to
-            // arbitrary methods.
-            foreach (var lambda in _scope.DescendantNodes().OfType<LambdaExpressionSyntax>())
+            // Every lambda or anonymous method that is not a local initializer is
+            // conservatively live: EF callbacks, immediately invoked lambdas, and
+            // delegates handed to arbitrary methods.
+            foreach (var lambda in _scope.DescendantNodes()
+                         .Where(n => n is LambdaExpressionSyntax or AnonymousMethodExpressionSyntax))
             {
                 if (lambda.Parent is not EqualsValueClauseSyntax)
                     _executedLambdas.Add(lambda);
@@ -3199,10 +3238,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var current = node.Parent;
             while (current != null && current != _scope)
             {
-                if (current is LambdaExpressionSyntax lambda &&
-                    !_executedLambdas.Contains(lambda))
+                if (current is LambdaExpressionSyntax or AnonymousMethodExpressionSyntax &&
+                    !_executedLambdas.Contains(current))
                     return false;
-
                 if (current is LocalFunctionStatementSyntax localFunction)
                 {
                     var symbol = SemanticModel.GetDeclaredSymbol(localFunction, CancellationToken);
@@ -3536,7 +3574,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         }
 
         private bool IsLambdaParameterRooted(
-            LambdaExpressionSyntax lambda,
+            AnonymousFunctionExpressionSyntax lambda,
             bool modelBuilderOnly,
             HashSet<ISymbol> visiting)
         {
@@ -3581,7 +3619,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return null;
         }
 
-        private static LambdaExpressionSyntax? EnclosingLambda(ParameterSyntax parameter)
+        private static AnonymousFunctionExpressionSyntax? EnclosingLambda(ParameterSyntax parameter)
         {
             return parameter.Parent switch
             {
@@ -3589,6 +3627,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 LambdaExpressionSyntax simple => simple,
                 // (b) => ... — the parameter sits in the lambda's parameter list.
                 ParameterListSyntax { Parent: LambdaExpressionSyntax parenthesized } => parenthesized,
+                // delegate (b) { ... } — anonymous methods bind the same way.
+                ParameterListSyntax { Parent: AnonymousMethodExpressionSyntax anonymous } => anonymous,
                 _ => null
             };
         }
@@ -3985,9 +4025,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return null;
         }
 
-        // b => ... binds directly; (b) => ... binds through the parameter list.
-        var lambda = parameterParent as LambdaExpressionSyntax
-            ?? (parameterParent as ParameterListSyntax)?.Parent as LambdaExpressionSyntax;
+        // b => ... binds directly; (b) => ... and delegate (b) { ... } bind
+        // through the parameter list.
+        var lambda = parameterParent as AnonymousFunctionExpressionSyntax
+            ?? (parameterParent as ParameterListSyntax)?.Parent as AnonymousFunctionExpressionSyntax;
 
         // The lambda may be stored in a local first: var cb = b => ...;
         // Entity<Order>(cb). Follow the local to the call that supplies it.
@@ -4335,9 +4376,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 // modelBuilder.Entity("Namespace.Order"): EF binds a string name to a
                 // CLR type only on an exact full-name match; otherwise it is a
                 // shared-type entity whose configuration touches no CLR property.
-                if (argument is LiteralExpressionSyntax literal)
+                // Constants (nameof, const fields) resolve the same way.
+                if (semanticModel.GetConstantValue(argument, cancellationToken) is
+                    { HasValue: true, Value: string entityName })
                 {
-                    var exact = compilationModel.FindTypeByNameExact(literal.Token.ValueText,
+                    var exact = compilationModel.FindTypeByNameExact(entityName,
                         cancellationToken);
                     return new EntityTarget(exact, isShared: exact == null);
                 }

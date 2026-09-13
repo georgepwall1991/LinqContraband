@@ -93,6 +93,7 @@ namespace Microsoft.EntityFrameworkCore
     public static class RelationalPropertyBuilderExtensions
     {
         public static PropertyBuilder HasColumnType(PropertyBuilder builder, string typeName) => builder;
+        public static PropertyBuilder HasColumnName(this PropertyBuilder builder, string name) => builder;
     }
 }
 
@@ -7917,6 +7918,183 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
     public class Derived : Base
     {
     }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+    [Fact]
+    public async Task TestCrime_NonPrecisionExtensionDoesNotSuppress_ShouldTrigger()
+    {
+        // HasColumnName is a known EF extension that configures the column name,
+        // not precision — it must not suppress LC049.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasColumnName(""Price"");
+        }
+    }
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_NotMappedOwnedUsageExcluded_ShouldNotTrigger()
+    {
+        // [NotMapped] on Money.Amount maps no column for Tax; the explicitly
+        // configured Total.Amount usage is the only mapped one.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total, b =>
+                b.Property(m => m.Amount).HasPrecision(18, 4));
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Tax);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+        public Money Tax { get; set; }
+    }
+
+    public class Money
+    {
+        [NotMapped]
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_NotMappedEntitySkipsAttributeConfiguration_ShouldNotTrigger()
+    {
+        // [NotMapped] on the entity keeps it out of the model; its
+        // [EntityTypeConfiguration] never runs.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+        }
+    }
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+        }
+    }
+
+    [NotMapped]
+    [EntityTypeConfiguration(typeof(OrderConfiguration))]
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_ConstantEntityNameBindsOtherEntity_ShouldTrigger()
+    {
+        // Entity(name) with a constant naming Invoice configures Invoice.Price;
+        // Order.Price still warns.
+        var test = Usings + Mocks + @"
+        private const string InvoiceName = ""TestNamespace.Invoice"";
+
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity(InvoiceName).Property(""Price"").HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_AnonymousMethodCallbackKeepsEntityScope_ShouldTrigger()
+    {
+        // delegate (EntityTypeBuilder<Invoice> e) { ... } configures Invoice;
+        // Order.Price still warns.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Invoice>(delegate (EntityTypeBuilder<Invoice> e)
+            {
+                e.Property(x => x.Price).HasPrecision(18, 4);
+            });
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_ModelWideRemovalClearsFacets_ShouldTrigger()
+    {
+        // An unfiltered model-wide metadata loop removing precision and scale
+        // clears the earlier HasPrecision configuration.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                {
+                    p.SetPrecision(null);
+                    p.SetScale(null);
+                }
+            }
+        }
+    }
+" + OrderEntityMarked + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);

@@ -77,9 +77,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
         // [EntityTypeConfiguration] on a discovered entity runs when EF maps the
         // entity — before OnModelCreating — so its Configure executes before any
-        // fluent call and later calls override it.
-        ApplyAttributeConfigurations(entityTypes, compilationModel, scan,
-            context.CancellationToken);
+        // fluent call and later calls override it. A [NotMapped] entity is never
+        // mapped, so its attribute configuration never runs.
+        ApplyAttributeConfigurations(
+            entityTypes.Where(e => !HasNotMappedAttribute(e)),
+            compilationModel, scan, context.CancellationToken);
 
         ScanOnModelCreating(namedType, compilationModel, scan, context.CancellationToken);
 
@@ -206,10 +208,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         HashSet<INamedTypeSymbol> entityTypes,
         ConfigurationScan scan)
     {
-        // [EntityTypeConfiguration(typeof(OrderConfiguration))] applies the configuration
-        // automatically — no ApplyConfiguration call required.
         foreach (var entity in entityTypes)
         {
+            // A [NotMapped] entity is never mapped; its attribute configuration
+            // never runs.
+            if (HasNotMappedAttribute(entity))
+                continue;
+
             foreach (var attribute in entity.GetAttributes())
             {
                 var attributeClass = attribute.AttributeClass;
@@ -505,6 +510,18 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
         foreach (var (owner, navigation) in usages)
         {
+            var usageKey = GetOwnedPropertyKey(owner, navigation, propertyName);
+
+            // A [NotMapped] or IgnoreAny-excluded property maps no column for
+            // this usage unless the usage explicitly includes it.
+            var usageExcluded =
+                (HasNotMappedAttributeInChain(property) ||
+                 IsConventionIgnored(property.Type, scan)) &&
+                !scan.IncludedProperties.Contains(usageKey) &&
+                !scan.ConfiguredProperties.Contains(usageKey);
+            if (usageExcluded)
+                continue;
+
             if (IsOwnedUsageConfigured(scan, owner, navigation, propertyName))
                 continue;
 
@@ -517,7 +534,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
             // The attribute covers this usage unless the usage removed every
             // facet the attribute supplies.
-            var usageKey = GetOwnedPropertyKey(owner, navigation, propertyName);
             var attributeCovered = attributeFacets.Length > 0 &&
                 !attributeFacets.All(facet =>
                     scan.RemovedFacets.Contains(usageKey + "|" + facet));
@@ -773,6 +789,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         var declaringKey = GetPropertyKey(declaringType, propertyName);
         var facetList = facets as IList<string> ?? facets.ToList();
         var removed = facetList.All(facet =>
+            scan.GlobalRemovedFacets.Contains(facet) ||
             scan.RemovedFacets.Contains(entityKey + "|" + facet) ||
             scan.RemovedFacets.Contains(declaringKey + "|" + facet));
         if (removed)
@@ -792,10 +809,23 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
         return false;
     }
+
     private static bool IsConfiguredOrIgnored(ConfigurationScan scan, INamedTypeSymbol entityType, string propertyName)
     {
         var key = GetPropertyKey(entityType, propertyName);
-        return scan.IgnoredProperties.Contains(key) || scan.ConfiguredProperties.Contains(key);
+        if (scan.IgnoredProperties.Contains(key))
+            return true;
+
+        if (!scan.ConfiguredProperties.Contains(key))
+            return false;
+
+        // A model-wide removal (SetPrecision(null) over every entity's
+        // properties) clears the facets it names; the property stays
+        // configured only while some recorded facet survives.
+        return scan.GlobalRemovedFacets.Count == 0 ||
+            scan.ConfiguredFacets.Any(f =>
+                f.StartsWith(key + "|", System.StringComparison.Ordinal) &&
+                !scan.GlobalRemovedFacets.Contains(f.Substring(key.Length + 1)));
     }
 
     private static bool HasNotMappedAttributeInChain(IPropertySymbol property)
@@ -1011,6 +1041,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         // ApplyConfiguration executes Configure again at each call site.
         public HashSet<(INamedTypeSymbol, INamedTypeSymbol?)> ScanningConfigs { get; } =
             new(ConfigTypeKeyComparer.Instance);
+
+        // An unfiltered model-wide metadata removal (GetEntityTypes() →
+        // GetProperties() → SetPrecision(null)) clears the facet on every
+        // decimal property.
+        public HashSet<string> GlobalRemovedFacets { get; } =
+            new(System.StringComparer.Ordinal);
 
 
         // configurationBuilder.IgnoreAny<T>() removes the CLR type from convention
