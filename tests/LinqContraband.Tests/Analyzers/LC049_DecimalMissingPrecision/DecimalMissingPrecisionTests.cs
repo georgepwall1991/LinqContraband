@@ -10697,4 +10697,130 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestCrime_IgnoreAnyBeforeBulkThenReintroduced()
+    {
+        // ConfigureConventions runs before OnModelCreating: IgnoreAny<decimal>()
+        // excludes Price from the metadata loop, and the recreated Property()
+        // mapping has no precision.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            configurationBuilder.IgnoreAny<decimal>();
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                    p.SetPrecision(18);
+            }
+            modelBuilder.Entity<Order>().Property(o => o.Price);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_OwnedPropertyRecreatedAfterModelWideWrite()
+    {
+        // The owned navigation exists before the model-wide loop, but Amount
+        // is ignored and reintroduced afterward: the earlier write never saw
+        // the recreated mapping.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var owned = modelBuilder.Entity<Order>().OwnsOne(o => o.Total);
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                    p.SetPrecision(18);
+            }
+            owned.Ignore(m => m.Amount);
+            owned.Property(m => m.Amount);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_CastInitializerPreservesProvenance()
+    {
+        // var price = (PropertyBuilder)b.Entity<Order>().Property(...) keeps
+        // the builder's provenance through the reference cast.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var price = (PropertyBuilder)modelBuilder.Entity<Order>().Property(o => o.Price);
+            price.HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_NestedEntityDisplayNameDoesNotBind()
+    {
+        // EF names the nested entity Namespace.Outer+Order; the C# display
+        // form names a different shared-type entity, so its configuration
+        // does not cover the CLR entity.
+        var test = Usings + Mocks + @"
+        public DbSet<Outer.Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var p in modelBuilder.Entity(""TestNamespace.Outer.Order"").Metadata.GetProperties())
+                p.SetPrecision(18);
+        }
+    }
+
+    public class Outer
+    {
+        public class Order
+        {
+            public int Id { get; set; }
+            public decimal {|LC049:Price|} { get; set; }
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }

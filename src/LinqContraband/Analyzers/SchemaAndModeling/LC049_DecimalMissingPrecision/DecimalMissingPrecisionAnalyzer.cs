@@ -1387,6 +1387,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         public Dictionary<string, int> OwnedNavigationPositions { get; } =
             new(System.StringComparer.Ordinal);
 
+        // The scan position at which a property's mapping was recreated after
+        // an Ignore: a model-wide write that ran before the recreation never
+        // saw the new mapping, so replay must skip it.
+        public Dictionary<string, int> PropertyResetPositions { get; } =
+            new(System.StringComparer.Ordinal);
+
         // The invocation currently being processed; facet writes stamp it.
         public int CurrentPosition { get; set; }
 

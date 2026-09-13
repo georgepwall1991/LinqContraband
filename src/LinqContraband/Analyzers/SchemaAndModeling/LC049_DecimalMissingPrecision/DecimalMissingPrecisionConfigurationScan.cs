@@ -19,7 +19,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     {
         // Walk the base chain so configuration inherited from a base context applies.
         // An override that never calls base.X replaces the base implementation.
-        foreach (var methodName in new[] { "OnModelCreating", "ConfigureConventions" })
+        // EF runs ConfigureConventions before OnModelCreating: pre-conventions
+        // (IgnoreAny<decimal>(), Properties<T>() facets) shape the model the
+        // OnModelCreating scan must see.
+        foreach (var methodName in new[] { "ConfigureConventions", "OnModelCreating" })
         {
             // The EF hooks take exactly one builder parameter; a same-named
             // overload (OnModelCreating()) is not the configuration entry point.
@@ -842,10 +845,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         }
     }
 
-    /// <summary>
-    /// A bare Property() call maps the property explicitly — it overrides an
-    /// IgnoreAny&lt;T&gt;() convention exclusion without configuring precision.
-    /// </summary>
     private static void RecordIncludedProperty(
         InvocationExpressionSyntax invocation,
         BuilderLocals locals,
@@ -865,6 +864,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (context.IsOwned)
         {
             var key = GetOwnedPropertyKey(context.OwnedOwner!, context.OwnedNavigation!, propertyName);
+            // A re-add after Ignore recreates the mapping: model-wide writes
+            // that ran while it was unmapped must not replay onto it.
+            if (scan.IgnoredProperties.Contains(key))
+                scan.PropertyResetPositions[key] = scan.CurrentPosition;
             scan.IncludedProperties.Add(key);
             // A later explicit mapping overrides an earlier Ignore.
             scan.IgnoredProperties.Remove(key);
@@ -872,6 +875,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         else if (context.EntityType != null)
         {
             var key = GetPropertyKey(context.EntityType, propertyName);
+            if (scan.IgnoredProperties.Contains(key))
+                scan.PropertyResetPositions[key] = scan.CurrentPosition;
             scan.IncludedProperties.Add(key);
             scan.IgnoredProperties.Remove(key);
         }
@@ -2514,7 +2519,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             return;
         }
-
         // A shared-type entity (Entity("Name")) has no CLR members: its
         // metadata iteration configures nothing we track.
         if (target.IsShared)
@@ -2625,6 +2629,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         var key = context.IsOwned
             ? GetOwnedPropertyKey(context.OwnedOwner!, context.OwnedNavigation!, propertyName)
             : GetPropertyKey(context.EntityType!, propertyName);
+        // A property recreated after an Ignore starts unmapped: writes that
+        // ran before the recreation never saw it.
+        if (scan.PropertyResetPositions.TryGetValue(key, out var reset) &&
+            position < reset)
+            return;
+
         var applicable = facets.Where(facet =>
                 !scan.FacetWritePositions.TryGetValue(key + "|" + facet, out var w) ||
                 w <= position)
@@ -4588,10 +4598,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             foreach (var syntaxRef in factory.DeclaringSyntaxReferences)
             {
                 var declaration = syntaxRef.GetSyntax(CancellationToken);
-                if (!_compilationModel.Compilation.SyntaxTrees.Contains(
-                        declaration.SyntaxTree))
-                    continue;
-
                 var calleeModel = declaration.SyntaxTree == SemanticModel.SyntaxTree
                     ? SemanticModel
                     : _compilationModel.Compilation.GetSemanticModel(declaration.SyntaxTree);
@@ -4708,6 +4714,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } suppression)
                 {
                     write = suppression.Operand;
+                    continue;
+                }
+
+                // (PropertyBuilder)b.Entity<Order>().Property(...) — a reference
+                // cast preserves the write's provenance.
+                if (write is CastExpressionSyntax cast)
+                {
+                    write = cast.Expression;
                     continue;
                 }
 
@@ -4903,6 +4917,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } suppression)
                 {
                     write = suppression.Operand;
+                    continue;
+                }
+
+                // var p = (PropertyBuilder)b.Entity<Order>().Property(...) — a
+                // reference cast preserves the write's target.
+                if (write is CastExpressionSyntax cast)
+                {
+                    write = cast.Expression;
                     continue;
                 }
 

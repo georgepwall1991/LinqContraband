@@ -53,8 +53,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 // EF names nested types with the CLR '+' separator
-                // (Outer+Order), not the C# display form.
-                if (type.ToDisplayString() == typeName || EfEntityName(type) == typeName)
+                // (Outer+Order); the C# display form (Outer.Order) names a
+                // different shared-type entity, so only the EF form binds.
+                if (EfEntityName(type) == typeName)
                     return type;
             }
 
