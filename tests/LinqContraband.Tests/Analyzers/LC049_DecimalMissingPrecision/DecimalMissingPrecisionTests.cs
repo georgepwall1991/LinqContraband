@@ -9538,5 +9538,163 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
 
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
+    [Fact]
+    public async Task TestCrime_ConditionalAccessNonConfigStillWarns_ShouldTrigger()
+    {
+        // ?.IsRequired() is not a precision call — and must not hang the
+        // analyzer on the member-binding root walk.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price)?.IsRequired();
+        }
+    }
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_InlineCallbackMetadataIterationScopesToEntity_ShouldTrigger()
+    {
+        // e.Metadata.GetProperties() inside Entity<Order>(e => ...) scopes to
+        // Order — Invoice's unconfigured decimal still warns.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>(e =>
+            {
+                foreach (var p in e.Metadata.GetProperties())
+                {
+                    p.SetPrecision(18);
+                    p.SetScale(4);
+                }
+            });
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Total|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_GenericFactoryReturnedBuilder_ShouldNotTrigger()
+    {
+        // GetBuilder<Order>(modelBuilder) returns builder.Entity<T>() with
+        // T bound to Order.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            GetBuilder<Order>(modelBuilder).Property(o => o.Price).HasPrecision(18, 4);
+        }
+
+        private static EntityTypeBuilder<T> GetBuilder<T>(ModelBuilder builder)
+            where T : class
+        {
+            return builder.Entity<T>();
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_BulkRestoreClearsDerivedMarkers_ShouldNotTrigger()
+    {
+        // Removing facets on Derived then restoring through Base's metadata
+        // leaves the shared property configured.
+        var test = Usings + Mocks + @"
+        public DbSet<Derived> Deriveds { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Base>();
+            var p = modelBuilder.Entity<Derived>().Property(x => x.Price);
+            p.Metadata.SetPrecision(null);
+            p.Metadata.SetScale(null);
+            foreach (var prop in modelBuilder.Entity<Base>().Metadata.GetProperties())
+            {
+                prop.SetPrecision(18);
+                prop.SetScale(4);
+            }
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Derived : Base
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_OwnedUsageKeepsSurvivingConvention_ShouldNotTrigger()
+    {
+        // A global decimal convention covers both usages; one usage's removal
+        // (then HasColumnType) does not defeat the convention on the other.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            configurationBuilder.Properties<decimal>().HavePrecision(18, 4);
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total, b =>
+            {
+                b.Property(m => m.Amount).Metadata.SetPrecision(null);
+                b.Property(m => m.Amount).Metadata.SetScale(null);
+                b.Property(m => m.Amount).HasColumnType(""money"");
+            });
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Subtotal);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+        public Money Subtotal { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
 
 }

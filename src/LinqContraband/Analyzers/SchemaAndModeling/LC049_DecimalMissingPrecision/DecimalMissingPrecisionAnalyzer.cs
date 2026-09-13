@@ -630,6 +630,21 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             if (attributeCovered)
                 continue;
 
+            // A surviving Properties<decimal>() convention still covers this
+            // usage: the earlier global shortcut was defeated by ANOTHER
+            // usage's removal, not this one's.
+            var usageGlobalFacets = new HashSet<string>(scan.GlobalDecimalFacets,
+                System.StringComparer.Ordinal);
+            if (IsNullableDecimal(property.Type))
+                usageGlobalFacets.UnionWith(scan.GlobalNullableDecimalFacets);
+            var conventionCovered = usageGlobalFacets.Count > 0 &&
+                !usageGlobalFacets.All(facet =>
+                    scan.RemovedFacets.Contains(usageKey + "|" + facet) ||
+                    (scan.GlobalRemovedFacets.Contains(facet) &&
+                     !scan.GloballyRestoredFacets.Contains(usageKey + "|" + facet)));
+            if (conventionCovered)
+                continue;
+
             return false;
         }
 

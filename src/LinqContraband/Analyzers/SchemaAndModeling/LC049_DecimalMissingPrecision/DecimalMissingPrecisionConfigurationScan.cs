@@ -2241,6 +2241,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 target = new EntityTarget(iterationTarget.EntityType,
                     iterationTarget.IsShared);
             }
+            else if (rootSymbol is IParameterSymbol lambdaIterationParameter &&
+                     ResolveLambdaParameterContext(lambdaIterationParameter, locals,
+                         cancellationToken) is { IsOwned: false, EntityType: { } lambdaEntity })
+            {
+                // An inline Entity<Order>(e => ...) callback parameter carries
+                // the entity context of the call that supplies it.
+                target = new EntityTarget(lambdaEntity);
+            }
             else if (rootSymbol is IParameterSymbol &&
                      locals.DefaultContext?.EntityType != null)
             {
@@ -2377,6 +2385,29 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                                 IsTypeInModel(scan, currentType, scan.ModelEntities) &&
                                 !PathCrossesDetached(scan, target.Type, currentType))
                                 restored.Add(GetPropertyKey(currentType, member.Name));
+
+                            // EF shares the mapped property across the
+                            // hierarchy: restoring on Base clears Derived's
+                            // removal markers for the same member too.
+                            var memberDeclaredOn = member.ContainingType;
+                            if (memberDeclaredOn != null &&
+                                IsTypeInModel(scan, memberDeclaredOn, scan.ModelEntities))
+                            {
+                                foreach (var candidate in scan.ModelEntities)
+                                {
+                                    if (SymbolEqualityComparer.Default.Equals(
+                                            candidate, target.Type) ||
+                                        SymbolEqualityComparer.Default.Equals(
+                                            candidate, currentType) ||
+                                        PathCrossesDetached(scan, candidate, memberDeclaredOn) ||
+                                        !SymbolEqualityComparer.Default.Equals(
+                                            FindPropertyDeclaringType(candidate, member.Name),
+                                            memberDeclaredOn))
+                                        continue;
+
+                                    restored.Add(GetPropertyKey(candidate, member.Name));
+                                }
+                            }
                         }
 
                         currentType = currentType.BaseType;
@@ -5213,7 +5244,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     }
 
 
-    private static IdentifierNameSyntax? ExtractRootIdentifier(ExpressionSyntax expression)
+    private static SimpleNameSyntax? ExtractRootIdentifier(ExpressionSyntax expression)
     {
         var current = expression;
         while (true)
@@ -5224,11 +5255,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     current = memberAccess.Expression;
                     continue;
                 case MemberBindingExpressionSyntax memberBinding:
-                    // ?.Foo(...) — the receiver is the conditional's left side.
-                    current = memberBinding.Parent is ConditionalAccessExpressionSyntax bindingConditional
-                        ? bindingConditional.Expression
-                        : memberBinding;
-                    continue;
+                    // ?.Foo(...) — the receiver is the enclosing conditional's
+                    // left side; the binding's direct parent is the invocation.
+                    if (memberBinding.Ancestors()
+                            .OfType<ConditionalAccessExpressionSyntax>()
+                            .FirstOrDefault() is { } bindingConditional)
+                    {
+                        current = bindingConditional.Expression;
+                        continue;
+                    }
+
+                    return null;
                 case ConditionalAccessExpressionSyntax conditionalAccess:
                     current = conditionalAccess.Expression;
                     continue;
@@ -5243,6 +5280,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     continue;
                 case IdentifierNameSyntax identifier:
                     return identifier;
+                case GenericNameSyntax generic:
+                    // GetBuilder<Order>(b) — the generic method name is the root.
+                    return generic;
                 default:
                     return null;
             }
