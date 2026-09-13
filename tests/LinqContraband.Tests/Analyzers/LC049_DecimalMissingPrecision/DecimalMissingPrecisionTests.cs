@@ -63,8 +63,8 @@ namespace Microsoft.EntityFrameworkCore
     public class ModelBuilder
     {
         public EntityTypeBuilder<T> Entity<T>() where T : class => new EntityTypeBuilder<T>();
-        public EntityTypeBuilder<T> Entity<T>(Action<EntityTypeBuilder<T>> buildAction) where T : class => new EntityTypeBuilder<T>();
-        public EntityTypeBuilder<T> Entity<T>(Action<EntityTypeBuilder<T>> buildAction, object state) where T : class => new EntityTypeBuilder<T>();
+        public ModelBuilder Entity<T>(Action<EntityTypeBuilder<T>> buildAction) where T : class => this;
+        public ModelBuilder Entity<T>(Action<EntityTypeBuilder<T>> buildAction, object state) where T : class => this;
         public EntityTypeBuilder Entity(string name) => new EntityTypeBuilder();
         public EntityTypeBuilder Entity(string name, Action<EntityTypeBuilder> buildAction) => new EntityTypeBuilder();
         public EntityTypeBuilder Entity(Type type) => new EntityTypeBuilder();
@@ -8505,6 +8505,95 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
     {
         public decimal {|LC049:Amount|} { get; set; }
     }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_PredicateOnBaseType_AppliesWholeAssembly()
+    {
+        // t => t.BaseType == typeof(BaseConfig) selects subclasses, not
+        // BaseConfig itself: unanalyzable, so the whole assembly applies and
+        // OrderConfig configures Order.Price.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfigurationsFromAssembly(
+                typeof(OrderConfig).Assembly, t => t.BaseType == typeof(BaseConfig));
+        }
+    }
+
+    public abstract class BaseConfig { }
+
+    public class OrderConfig : BaseConfig, IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_EntityCallbackReturnsModelBuilder_ShouldTrigger()
+    {
+        // Entity<T>(Action) returns the same ModelBuilder: mb aliases the model
+        // builder, so mb.Entity<Invoice>() configures Invoice — Order.Price
+        // stays unconfigured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var mb = modelBuilder.Entity<Order>(e => { });
+            mb.Entity<Invoice>().Property(x => x.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ConventionBuilderEscapesToUnreadableHelper_ShouldNotTrigger()
+    {
+        // A delegate field invoked with the convention builder hides arbitrary
+        // configuration (e.g. Properties<decimal>().HavePrecision): the model
+        // is unknown, not unconfigured.
+        var test = Usings + Mocks + @"
+        private readonly System.Action<ModelConfigurationBuilder> _conventions;
+        public MyDbContext(System.Action<ModelConfigurationBuilder> conventions)
+        {
+            _conventions = conventions;
+        }
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            _conventions(configurationBuilder);
+        }
+    }
+" + OrderEntity + @"
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);

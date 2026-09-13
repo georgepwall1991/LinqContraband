@@ -890,6 +890,57 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 "Microsoft.EntityFrameworkCore.DbContext")
             {
                 scan.GlobalDecimalOpaque = true;
+                return;
+            }
+
+            // An unreadable helper that receives the model/convention builder —
+            // as receiver (configurationBuilder.ConfigureMoneyConventions()) or
+            // as an argument — hides arbitrary configuration. EF Core's own
+            // metadata-only methods (HasDefaultSchema, ...) are known not to
+            // touch precision.
+            var methodNs = method?.ContainingNamespace?.ToDisplayString();
+            var isFrameworkMethod = methodNs != null &&
+                (methodNs == "Microsoft.EntityFrameworkCore" ||
+                 methodNs.StartsWith("Microsoft.EntityFrameworkCore.",
+                     System.StringComparison.Ordinal));
+            if (!isFrameworkMethod)
+            {
+                var escapesModelBuilder =
+                    (invocation.Expression is MemberAccessExpressionSyntax receiver &&
+                     BuilderLocals.IsModelBuilderType(
+                         semanticModel.GetTypeInfo(receiver.Expression, cancellationToken).Type) &&
+                     locals.IsBuilderRootedExpression(receiver.Expression)) ||
+                    invocation.ArgumentList.Arguments.Any(a =>
+                        BuilderLocals.IsModelBuilderType(
+                            semanticModel.GetTypeInfo(a.Expression, cancellationToken).Type) &&
+                        locals.IsBuilderRootedExpression(a.Expression));
+                if (escapesModelBuilder)
+                {
+                    scan.GlobalDecimalOpaque = true;
+                    return;
+                }
+
+                // A property or entity builder passed to an unreadable helper
+                // may be configured inside it — conservatively mark the target.
+                foreach (var argument in invocation.ArgumentList.Arguments)
+                {
+                    if (!locals.IsBuilderRootedExpression(argument.Expression))
+                        continue;
+
+                    if (TryResolvePropertyBuilderTarget(argument.Expression, locals,
+                            cancellationToken, out var argumentContext,
+                            out var argumentName) &&
+                        argumentName != null)
+                    {
+                        RecordConfiguration(scan, argumentContext, argumentName,
+                            configured: true);
+                    }
+                    else if (GetEntityTypeOfBuilder(argument.Expression, locals,
+                                 cancellationToken) is { } argumentEntity)
+                    {
+                        scan.ConfiguredEntityDecimals.Add(argumentEntity);
+                    }
+                }
             }
 
             return;
@@ -2683,12 +2734,23 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return false;
 
         var mode = ClassifyPredicate(body);
+        var parameter = lambda switch
+        {
+            SimpleLambdaExpressionSyntax simple => simple.Parameter,
+            ParenthesizedLambdaExpressionSyntax parenthesized
+                when parenthesized.ParameterList.Parameters.Count == 1 =>
+                parenthesized.ParameterList.Parameters[0],
+            _ => null
+        };
+        var parameterSymbol = parameter != null
+            ? semanticModel.GetDeclaredSymbol(parameter, cancellationToken)
+            : null;
         if (mode == PredicateMode.Include)
         {
             var included = new List<INamedTypeSymbol>();
             if (!TryCollectTypes(body, Microsoft.CodeAnalysis.CSharp.SyntaxKind.EqualsExpression,
                     Microsoft.CodeAnalysis.CSharp.SyntaxKind.LogicalOrExpression, included,
-                    compilationModel, semanticModel, cancellationToken))
+                    compilationModel, semanticModel, parameterSymbol, cancellationToken))
                 return false;
             // Predicate-selected types still go through assembly discovery: they must
             // belong to the scanned assembly and be instantiable.
@@ -2716,7 +2778,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var excluded = new List<INamedTypeSymbol>();
             if (!TryCollectTypes(body, Microsoft.CodeAnalysis.CSharp.SyntaxKind.NotEqualsExpression,
                     Microsoft.CodeAnalysis.CSharp.SyntaxKind.LogicalAndExpression, excluded,
-                    compilationModel, semanticModel, cancellationToken))
+                    compilationModel, semanticModel, parameterSymbol, cancellationToken))
                 return false;
 
             // Exclusions are scoped to this invocation: another call may apply the
@@ -2778,15 +2840,25 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         List<INamedTypeSymbol> collected,
         CompilationModel compilationModel,
         SemanticModel semanticModel,
+        ISymbol? lambdaParameter,
         CancellationToken cancellationToken)
     {
         switch (expression)
         {
-            // t == typeof(X) / t != typeof(X) (either operand order)
+            // t == typeof(X) / t != typeof(X) (either operand order). The other
+            // operand must be the lambda parameter itself: t.BaseType == typeof(X)
+            // selects subclasses, not X.
             case BinaryExpressionSyntax binary when binary.IsKind(comparisonKind):
                 var operand = binary.Left is TypeOfExpressionSyntax leftTypeOf ? leftTypeOf
                     : binary.Right as TypeOfExpressionSyntax;
-                if (operand == null)
+                var candidate = binary.Left is TypeOfExpressionSyntax ? binary.Right
+                    : binary.Left;
+                if (operand == null ||
+                    candidate is not IdentifierNameSyntax candidateName ||
+                    lambdaParameter == null ||
+                    !SymbolEqualityComparer.Default.Equals(
+                        semanticModel.GetSymbolInfo(candidateName, cancellationToken).Symbol,
+                        lambdaParameter))
                     return false;
 
                 var type = ResolveTypeSyntax(operand.Type, compilationModel, semanticModel, cancellationToken);
@@ -2798,13 +2870,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             case BinaryExpressionSyntax binary when binary.IsKind(joinKind):
                 return TryCollectTypes(binary.Left, comparisonKind, joinKind, collected,
-                           compilationModel, semanticModel, cancellationToken) &&
+                           compilationModel, semanticModel, lambdaParameter, cancellationToken) &&
                        TryCollectTypes(binary.Right, comparisonKind, joinKind, collected,
-                           compilationModel, semanticModel, cancellationToken);
+                           compilationModel, semanticModel, lambdaParameter, cancellationToken);
 
             case ParenthesizedExpressionSyntax parenthesized:
                 return TryCollectTypes(parenthesized.Expression, comparisonKind, joinKind,
-                    collected, compilationModel, semanticModel, cancellationToken);
+                    collected, compilationModel, semanticModel, lambdaParameter, cancellationToken);
 
             default:
                 return false;
@@ -3130,7 +3202,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         Entity,
         Owned,
         Property,
-        Convention
+        Convention,
+        ModelBuilder
     }
 
     private sealed class LocalResolution
@@ -3948,6 +4021,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var entityCall = FindCallInReceiverChain(initializer, "Entity");
             if (entityCall != null)
             {
+                // Entity<T>(Action<EntityTypeBuilder<T>>) returns the same
+                // ModelBuilder, not an entity builder: the local aliases the
+                // model builder, so calls through it target whatever entity
+                // each chained call names.
+                if (IsModelBuilderType(
+                        SemanticModel.GetTypeInfo(initializer, CancellationToken).Type))
+                {
+                    return new LocalResolution { Kind = LocalKind.ModelBuilder };
+                }
+
                 var target = ResolveEntityTypeArgument(entityCall, _compilationModel,
                     SemanticModel, CancellationToken, this);
                 return new LocalResolution
