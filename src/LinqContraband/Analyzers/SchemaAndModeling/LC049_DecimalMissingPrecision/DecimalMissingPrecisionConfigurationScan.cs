@@ -354,6 +354,37 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         semanticModel, cancellationToken);
                     break;
 
+                case "Owned":
+                    // modelBuilder.Owned<Money>() / Owned(typeof(Money)) registers
+                    // an owned type without a navigation: its decimals map into
+                    // every entity that exposes it.
+                    if (locals.IsModelBuilderReceiver(invocation))
+                    {
+                        TypeSyntax? ownedSyntax = null;
+                        if (memberAccess.Name is GenericNameSyntax ownedGeneric &&
+                            ownedGeneric.TypeArgumentList.Arguments.Count == 1)
+                        {
+                            ownedSyntax = ownedGeneric.TypeArgumentList.Arguments[0];
+                        }
+                        else if (invocation.ArgumentList.Arguments.Count == 1 &&
+                                 invocation.ArgumentList.Arguments[0].Expression
+                                     is TypeOfExpressionSyntax ownedTypeOf)
+                        {
+                            ownedSyntax = ownedTypeOf.Type;
+                        }
+
+                        if (ownedSyntax != null &&
+                            ResolveTypeSyntax(ownedSyntax, compilationModel, semanticModel,
+                                cancellationToken, locals) is { } ownedRegistered)
+                        {
+                            scan.OwnedEntities.Add(ownedRegistered);
+                            ApplyAttributeConfigurations(new[] { ownedRegistered },
+                                compilationModel, scan, cancellationToken);
+                        }
+                    }
+
+                    break;
+
                 case "Entity":
                     // An explicit Entity<T>() call remaps an entity that an earlier
                     // Ignore<T>() removed, and maps an entity whose class carries
@@ -493,9 +524,38 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                                 invocation.ArgumentList.Arguments[0].Expression, cancellationToken)
                                 is { HasValue: true, Value: null };
                         if (isNull)
+                        {
                             scan.DetachedEntities.Add(baseTarget);
+                        }
                         else
+                        {
                             scan.DetachedEntities.Remove(baseTarget);
+
+                            // HasBaseType(typeof(Base)) adds the base to the
+                            // model even without a base DbSet: derived entities
+                            // then share its mapped properties.
+                            TypeSyntax? baseTypeSyntax = null;
+                            if (invocation.ArgumentList.Arguments.Count == 1 &&
+                                invocation.ArgumentList.Arguments[0].Expression
+                                    is TypeOfExpressionSyntax baseTypeOf)
+                            {
+                                baseTypeSyntax = baseTypeOf.Type;
+                            }
+                            else if (invocation.Expression is MemberAccessExpressionSyntax
+                                     { Name: GenericNameSyntax baseGeneric } &&
+                                     baseGeneric.TypeArgumentList.Arguments.Count == 1)
+                            {
+                                baseTypeSyntax = baseGeneric.TypeArgumentList.Arguments[0];
+                            }
+
+                            if (baseTypeSyntax != null &&
+                                ResolveTypeSyntax(baseTypeSyntax, compilationModel,
+                                    semanticModel, cancellationToken, locals) is { } baseType)
+                            {
+                                scan.ModelEntities.Add(baseType);
+                                scan.ExplicitEntities.Add(baseType);
+                            }
+                        }
                     }
 
                     break;
@@ -1973,13 +2033,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         // EntityTypeBuilder.Ignore("Price") is property-level and falls through —
         // check the immediate receiver's type, not just the chain's provenance.
         if (invocation.ArgumentList.Arguments.Count == 1 &&
-            invocation.ArgumentList.Arguments[0].Expression is LiteralExpressionSyntax literal &&
+            semanticModel.GetConstantValue(invocation.ArgumentList.Arguments[0].Expression,
+                cancellationToken) is { HasValue: true, Value: string entityName } &&
             invocation.Expression is MemberAccessExpressionSyntax ignoreAccess &&
             BuilderLocals.IsModelBuilderType(
                 semanticModel.GetTypeInfo(ignoreAccess.Expression, cancellationToken).Type) &&
             locals.IsModelBuilderReceiver(invocation))
         {
-            var ignored = compilationModel.FindTypeByNameExact(literal.Token.ValueText,
+            var ignored = compilationModel.FindTypeByNameOrUniqueShortName(entityName,
                 cancellationToken);
             if (ignored != null)
             {

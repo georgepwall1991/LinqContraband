@@ -72,6 +72,8 @@ namespace Microsoft.EntityFrameworkCore
         public ModelBuilder HasDefaultSchema(string schema) => this;
         public void Ignore<T>() where T : class {}
         public void Ignore(Type type) {}
+        public void Owned<T>() where T : class {}
+        public void Owned(Type type) {}
         public void Ignore(string typeName) {}
         public void ApplyConfiguration<T>(IEntityTypeConfiguration<T> configuration) where T : class {}
         public void ApplyConfiguration<T>() where T : class {}
@@ -7695,6 +7697,113 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
 
     public class Derived : Base
     {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+    [Fact]
+    public async Task TestInnocent_IgnoreAnyNullableDecimal_ShouldNotTrigger()
+    {
+        // IgnoreAny<decimal?>() excludes only nullable decimals from convention
+        // mapping; a non-nullable Price still warns.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            configurationBuilder.IgnoreAny<decimal?>();
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal? Price { get; set; }
+        public decimal {|LC049:Tax|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_IgnoreNameofEntity_ShouldNotTrigger()
+    {
+        // Ignore(nameof(Order)) resolves the constant to the entity's short
+        // name and removes it from the model.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Ignore(nameof(Order));
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_HasBaseTypeMapsSharedBase_ShouldNotTrigger()
+    {
+        // HasBaseType(typeof(BaseOrder)) adds the base to the model: precision
+        // set through one derived entity covers the sibling's shared column.
+        var test = Usings + Mocks + @"
+        public DbSet<Derived1> First { get; set; }
+        public DbSet<Derived2> Second { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Derived1>().HasBaseType(typeof(BaseOrder));
+            modelBuilder.Entity<Derived2>().HasBaseType(typeof(BaseOrder));
+            modelBuilder.Entity<Derived1>().Property(d => d.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class BaseOrder
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Derived1 : BaseOrder
+    {
+    }
+
+    public class Derived2 : BaseOrder
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_OwnedRegistrationMapsDecimals_ShouldTrigger()
+    {
+        // modelBuilder.Owned<Money>() registers the owned type; Order.Total's
+        // Amount column maps without precision.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Owned<Money>();
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
     }
 }";
 

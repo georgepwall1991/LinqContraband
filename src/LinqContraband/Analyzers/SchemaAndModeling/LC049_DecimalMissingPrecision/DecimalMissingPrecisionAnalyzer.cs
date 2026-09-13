@@ -444,7 +444,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 if (configured) continue;
 
                 var location = property.Locations.Length > 0 ? property.Locations[0] : null;
-                if (location == null || !location.IsInSource) continue;
+                if (location == null || !location.IsInSource ||
+                    !context.Compilation.SyntaxTrees.Contains(location.SourceTree))
+                    continue;
 
                 var fluentRemoved = HasRemovedPrecisionAndScale(scan, entityType, current, property.Name);
                 var properties = fluentRemoved
@@ -803,9 +805,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
     private static bool IsConventionIgnored(ITypeSymbol type, ConfigurationScan scan)
     {
-        // IgnoreAny<decimal>() excludes decimal? from convention mapping too.
-        var normalized = IsNullableDecimal(type) && type is INamedTypeSymbol named
-            ? named.TypeArguments[0]
+        // IgnoreAny<decimal?>() excludes only nullable decimals; IgnoreAny<decimal>()
+        // excludes both — check the original type and its underlying type.
+        if (type is INamedTypeSymbol named &&
+            scan.IgnoredConventionTypes.Contains(named))
+            return true;
+
+        var normalized = IsNullableDecimal(type) && type is INamedTypeSymbol nullable
+            ? nullable.TypeArguments[0]
             : type;
 
         return normalized is INamedTypeSymbol namedType &&
