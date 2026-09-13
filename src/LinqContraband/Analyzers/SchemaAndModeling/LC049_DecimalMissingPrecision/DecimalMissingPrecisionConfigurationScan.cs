@@ -478,7 +478,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                                 cancellationToken, locals) is { } ownedRegistered)
                         {
                             scan.OwnedEntities.Add(ownedRegistered);
-                            scan.StandaloneOwnedEntities.Add(ownedRegistered);
                             // An explicit Owned<T>() reintroduces a type an
                             // earlier Ignore<T>() dropped.
                             scan.IgnoredEntities.Remove(ownedRegistered);
@@ -2555,7 +2554,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         scan.ModelEntities.Remove(entity);
         scan.DetachedEntities.Remove(entity);
         scan.ConfiguredEntityDecimals.Remove(entity);
-        scan.StandaloneOwnedEntities.Remove(entity);
     }
 
     private static void RemoveKeysWithPrefix(HashSet<string> keys, string prefix)
@@ -4180,8 +4178,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 // retarget the builder this local already holds.
                 var target = SemanticModel.GetSymbolInfo(identifier, CancellationToken).Symbol;
                 // Self-assignment (p = p.IsRequired()): the RHS reference is not a
-                // cycle — resolve the earlier reaching write.
-                if (target != null && visiting.Contains(target))
+                // cycle — resolve the earlier reaching write. Methods keep their
+                // guard so recursive factories cannot re-enter.
+                if (target is ILocalSymbol or IParameterSymbol &&
+                    visiting.Contains(target))
                     visiting.Remove(target);
 
                 return IsRooted(target,
@@ -4214,8 +4214,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 {
                     var rootSymbol = SemanticModel.GetSymbolInfo(callRoot, CancellationToken).Symbol;
                     // Self-assignment (p = p.IsRequired()): resolve the earlier
-                    // reaching write, not a cycle.
-                    if (rootSymbol != null && visiting.Contains(rootSymbol))
+                    // reaching write, not a cycle. Methods keep their guard —
+                    // a recursive factory must not re-enter IsFactoryReturnRooted.
+                    if (rootSymbol is ILocalSymbol or IParameterSymbol &&
+                        visiting.Contains(rootSymbol))
                         visiting.Remove(rootSymbol);
 
                     return IsRooted(rootSymbol,
@@ -5078,7 +5080,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         var type = resolved as INamedTypeSymbol;
         if (type != null && type.TypeKind != TypeKind.Error)
-            return type;
+            // A constructed generic (Ledger<T>) resolves its arguments through
+            // the helper's substitutions too.
+            return SubstituteTypeParameters(type, locals) ?? type;
 
         return compilationModel?.FindTypeByName(typeSyntax.ToString(), cancellationToken);
     }

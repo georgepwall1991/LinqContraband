@@ -9348,4 +9348,94 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+
+    [Fact]
+    public async Task TestInnocent_RecursiveFactoryTerminates_ShouldNotTrigger()
+    {
+        // A recursive factory must not overflow the analyzer; its terminating
+        // return carries the model's builder.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            GetBuilder(modelBuilder, 3).Property(o => o.Price).HasPrecision(18, 4);
+        }
+
+        private static EntityTypeBuilder<Order> GetBuilder(ModelBuilder builder, int n)
+        {
+            if (n > 0)
+                return GetBuilder(builder, n - 1);
+            return builder.Entity<Order>();
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_GenericHelperEntitySubstitution_ShouldNotTrigger()
+    {
+        // Configure<T>(b) configures Entity<Ledger<T>>; called as
+        // Configure<int>(modelBuilder) it binds Ledger<int>.
+        var test = Usings + Mocks + @"
+        public DbSet<Ledger<int>> Ledgers { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            Configure<int>(modelBuilder);
+        }
+
+        private static void Configure<T>(ModelBuilder builder)
+        {
+            builder.Entity<Ledger<T>>().Property(x => x.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class Ledger<T>
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_UnusedOwnedRegistrationDoesNotExpand_ShouldNotTrigger()
+    {
+        // Owned<Money>() registers the convention but maps no ownerless
+        // entity; its [Owned] Details navigation is never discovered.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Owned<Money>();
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+    }
+
+    public class Money
+    {
+        public Details Details { get; set; }
+    }
+
+    [Microsoft.EntityFrameworkCore.Owned]
+    public class Details
+    {
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }

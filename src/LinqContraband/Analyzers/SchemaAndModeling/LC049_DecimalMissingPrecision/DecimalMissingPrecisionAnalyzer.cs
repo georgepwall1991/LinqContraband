@@ -137,11 +137,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         System.Threading.CancellationToken cancellationToken)
     {
         // Owned types contribute columns to the owner's table, so their decimals need precision too.
-        // Standalone Owned<T>() registrations are mapped directly; navigation-
-        // registered owned types are only reachable through surviving
-        // navigations — an ignored OwnsOne must not resurrect them.
-        var queue = new Queue<INamedTypeSymbol>(
-            entityTypes.Concat(scan.StandaloneOwnedEntities));
+        // Traversal starts from mapped entities only: Owned<T>() registers the
+        // ownership convention but maps no ownerless entity or its descendants.
+        var queue = new Queue<INamedTypeSymbol>(entityTypes);
         while (queue.Count > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1184,11 +1182,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         // Facets a property-level call reconfigured after a model-wide removal:
         public HashSet<string> GloballyRestoredFacets { get; } =
             new(System.StringComparer.Ordinal);
-
-        // modelBuilder.Owned<T>()/Owned(Type) registers an owned type mapped
-        // directly — not through a navigation — so expansion seeds from it.
-        public HashSet<INamedTypeSymbol> StandaloneOwnedEntities { get; } =
-            new(SymbolEqualityComparer.Default);
 
 
         // An explicit Entity<T>() call maps the entity even when the class carries
