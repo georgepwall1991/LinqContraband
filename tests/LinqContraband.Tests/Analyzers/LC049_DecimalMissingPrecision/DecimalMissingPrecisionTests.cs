@@ -92,7 +92,7 @@ namespace Microsoft.EntityFrameworkCore
 
     public static class RelationalPropertyBuilderExtensions
     {
-        public static PropertyBuilder HasColumnType(PropertyBuilder builder, string typeName) => builder;
+        public static PropertyBuilder HasColumnType(PropertyBuilder propertyBuilder, string typeName) => propertyBuilder;
         public static PropertyBuilder HasColumnName(this PropertyBuilder builder, string name) => builder;
         public static PropertyBuilder HasColumnOrder(this PropertyBuilder builder, int order) => builder;
     }
@@ -156,6 +156,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
         public OwnedNavigationBuilder<TOwner, TNew> OwnsOne<TNew>(System.Linq.Expressions.Expression<Func<TOwned, TNew>> navigation) => new OwnedNavigationBuilder<TOwner, TNew>();
         public OwnedNavigationBuilder<TOwner, TNew> OwnsOne<TNew>(System.Linq.Expressions.Expression<Func<TOwned, TNew>> navigation, Action<OwnedNavigationBuilder<TOwner, TNew>> buildAction) => new OwnedNavigationBuilder<TOwner, TNew>();
         public OwnedNavigationBuilder<TOwner, TOwned> ToJson() => this;
+        public OwnedNavigationBuilder<TOwner, TOwned> ToJson(string name) => this;
     }
 
     public class PropertyBuilder
@@ -9432,6 +9433,106 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
     public class Details
     {
         public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ConditionalAccessPrecision_ShouldNotTrigger()
+    {
+        // Property(...)?.HasPrecision(18, 4) configures the property through
+        // the conditional access.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price)?.HasPrecision(18, 4);
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_HiddenBaseAttribute_ShouldNotTrigger()
+    {
+        // Derived's `new` Price hides the base member, but EF keeps the shared
+        // mapping: [Precision] on Base.Price still configures the column.
+        var test = Usings + Mocks + @"
+        public DbSet<Derived> Deriveds { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Base>();
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        [Microsoft.EntityFrameworkCore.Precision(18, 4)]
+        public decimal Price { get; set; }
+    }
+
+    public class Derived : Base
+    {
+        public new decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_NamedArgumentStaticExtension_ShouldNotTrigger()
+    {
+        // Named arguments reorder the builder away from position zero.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            RelationalPropertyBuilderExtensions.HasColumnType(
+                typeName: ""decimal(18,4)"",
+                propertyBuilder: modelBuilder.Entity<Order>().Property(o => o.Price));
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_ToJsonNullRemovesSuppression_ShouldTrigger()
+    {
+        // ToJson() then ToJson(null): the JSON container annotation is
+        // removed, so the owned decimals map relationally again.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var owned = modelBuilder.Entity<Order>().OwnsOne(o => o.Total);
+            owned.ToJson();
+            owned.ToJson((string)null);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
     }
 }";
 

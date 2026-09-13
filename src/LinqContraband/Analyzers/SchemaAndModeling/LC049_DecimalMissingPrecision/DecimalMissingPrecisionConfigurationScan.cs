@@ -333,6 +333,40 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     .OfType<LocalFunctionStatementSyntax>().Any())
                 continue;
 
+            // b.Entity<Order>().Property(o => o.Price)?.HasPrecision(18, 4):
+            // the invocation binds through a conditional access whose left
+            // side is the receiver.
+            if (invocation.Expression is MemberBindingExpressionSyntax memberBinding &&
+                invocation.Parent is ConditionalAccessExpressionSyntax conditional)
+            {
+                var conditionalName = memberBinding.Name.Identifier.Text;
+                var conditionalContext = new PropertyContext();
+                string? conditionalProperty = null;
+                var resolvesProperty = IsConfigurationMethodName(conditionalName) &&
+                    locals.IsBuilderRootedExpression(conditional.Expression) &&
+                    TryResolvePropertyBuilderTarget(conditional.Expression, locals,
+                        cancellationToken, out conditionalContext,
+                        out conditionalProperty) &&
+                    conditionalProperty != null;
+                if (resolvesProperty)
+                {
+                    var conditionalFacets = GetConfigurationFacets(conditionalName, invocation);
+                    if (RemovesConfigurationValue(invocation, semanticModel, cancellationToken))
+                        RecordConfigurationRemoval(scan, conditionalContext,
+                            conditionalProperty!, conditionalFacets);
+                    else
+                        RecordConfiguration(scan, conditionalContext, conditionalProperty!,
+                            configured: true, conditionalFacets);
+                }
+                else
+                {
+                    FollowHelperCall(invocation, locals, compilationModel, scan,
+                        semanticModel, cancellationToken);
+                }
+
+                continue;
+            }
+
             if (invocation.Expression is not MemberAccessExpressionSyntax memberAccess)
             {
                 // A bare static call (using static, or a metadata-only helper)
@@ -393,6 +427,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 case "ToJson":
                     // OwnsOne(o => o.Total, b => b.ToJson()) serializes the owned
                     // type into a JSON column — no decimal(18,2) mapping.
+                    // ToJson(null) removes the JSON container annotation: the
+                    // owned properties map relationally again.
+                    var jsonRemoves = invocation.ArgumentList.Arguments.Count > 0 &&
+                        invocation.ArgumentList.Arguments.Any(a =>
+                            locals.SemanticModel.GetConstantValue(a.Expression,
+                                cancellationToken) is { HasValue: true, Value: null });
                     if (locals.IsBuilderRooted(invocation))
                     {
                         var ownsCall = FindCallInReceiverChain(invocation, "OwnsOne")
@@ -405,8 +445,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                             var jsonNavigation = ExtractNavigationName(ownsCall,
                                 locals.SemanticModel, cancellationToken);
                             if (jsonOwner.Type != null && jsonNavigation != null)
-                                scan.JsonOwnedNavigations.Add(
-                                    jsonOwner.Type.ToDisplayString() + "|" + jsonNavigation);
+                            {
+                                var jsonKey = jsonOwner.Type.ToDisplayString() + "|" + jsonNavigation;
+                                if (jsonRemoves)
+                                    scan.JsonOwnedNavigations.Remove(jsonKey);
+                                else
+                                    scan.JsonOwnedNavigations.Add(jsonKey);
+                            }
                         }
                         else if (invocation.Expression is MemberAccessExpressionSyntax
                                  jsonAccess &&
@@ -414,6 +459,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                                  locals.SemanticModel.GetSymbolInfo(jsonRoot, cancellationToken)
                                      .Symbol is { } jsonSymbol)
                         {
+                            string? jsonLocalKey = null;
                             if (jsonSymbol is ILocalSymbol jsonLocal &&
                                 locals.ResolveLocal(jsonLocal, invocation.SpanStart) is
                                 {
@@ -424,8 +470,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                             {
                                 // var owned = b.Entity<Order>().OwnsOne(o => o.Total);
                                 // owned.ToJson() — the local carries the owned context.
-                                scan.JsonOwnedNavigations.Add(
-                                    jsonLocalOwner.ToDisplayString() + "|" + jsonLocalNavigation);
+                                jsonLocalKey = jsonLocalOwner.ToDisplayString() + "|" + jsonLocalNavigation;
                             }
                             else if (jsonSymbol is IParameterSymbol jsonParameter &&
                                      locals.ParameterEntities?.TryGetValue(jsonParameter,
@@ -436,18 +481,24 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                             {
                                 // OwnsOne(o => o.Total, ConfigureTotal): the
                                 // callback parameter is the owned builder.
-                                scan.JsonOwnedNavigations.Add(
-                                    jsonBound.OwnedOwner.ToDisplayString() + "|" +
-                                    jsonBound.OwnedNavigation);
+                                jsonLocalKey = jsonBound.OwnedOwner.ToDisplayString() + "|" +
+                                    jsonBound.OwnedNavigation;
                             }
                             else if (jsonSymbol is IParameterSymbol &&
                                      locals.DefaultContext is { IsOwned: true } jsonDefault &&
                                      jsonDefault.OwnedOwner != null &&
                                      jsonDefault.OwnedNavigation != null)
                             {
-                                scan.JsonOwnedNavigations.Add(
-                                    jsonDefault.OwnedOwner.ToDisplayString() + "|" +
-                                    jsonDefault.OwnedNavigation);
+                                jsonLocalKey = jsonDefault.OwnedOwner.ToDisplayString() + "|" +
+                                    jsonDefault.OwnedNavigation;
+                            }
+
+                            if (jsonLocalKey != null)
+                            {
+                                if (jsonRemoves)
+                                    scan.JsonOwnedNavigations.Remove(jsonLocalKey);
+                                else
+                                    scan.JsonOwnedNavigations.Add(jsonLocalKey);
                             }
                         }
                     }
@@ -1580,19 +1631,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             "SetPrecision" or "SetScale" or "SetColumnType";
     }
 
-    private static void RecordConfiguredProperty(
-        InvocationExpressionSyntax invocation,
-        BuilderLocals locals,
-        ConfigurationScan scan,
-        CancellationToken cancellationToken)
+    private static string[] GetConfigurationFacets(string? methodName,
+        InvocationExpressionSyntax invocation)
     {
-        // HasColumnType(null)/SetPrecision(null) remove the explicit mapping value —
-        // the property stays mapped but loses that facet's configuration.
-        var removesConfiguration = RemovesConfigurationValue(invocation, locals.SemanticModel,
-            cancellationToken);
-        var methodName = (invocation.Expression as MemberAccessExpressionSyntax)?.Name.Identifier.Text ??
-                         (invocation.Expression as IdentifierNameSyntax)?.Identifier.Text;
-        var facets = methodName switch
+        return methodName switch
         {
             // HasPrecision(18, 4) sets both facets; the single-argument overload
             // sets precision only.
@@ -1606,6 +1648,21 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             "HasConversion" or "HaveConversion" => new[] { "conversion" },
             _ => new[] { "fluent" }
         };
+    }
+
+    private static void RecordConfiguredProperty(
+        InvocationExpressionSyntax invocation,
+        BuilderLocals locals,
+        ConfigurationScan scan,
+        CancellationToken cancellationToken)
+    {
+        // HasColumnType(null)/SetPrecision(null) remove the explicit mapping value —
+        // the property stays mapped but loses that facet's configuration.
+        var removesConfiguration = RemovesConfigurationValue(invocation, locals.SemanticModel,
+            cancellationToken);
+        var methodName = (invocation.Expression as MemberAccessExpressionSyntax)?.Name.Identifier.Text ??
+                         (invocation.Expression as IdentifierNameSyntax)?.Identifier.Text;
+        var facets = GetConfigurationFacets(methodName, invocation);
 
         // Precision set on model metadata (b.Model.GetEntityTypes() iteration with
         // p.SetPrecision(18)/SetScale(4)/SetColumnType on IMutableProperty) configures
@@ -1661,13 +1718,35 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             // or a property-builder local.
             if (invocation.ArgumentList.Arguments.Count == 0 ||
                 locals.SemanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol
-                    is not IMethodSymbol { IsStatic: true })
+                    is not IMethodSymbol { IsStatic: true } staticMethod)
             {
                 return;
             }
 
-            var builderArgument = invocation.ArgumentList.Arguments[0].Expression;
-            if (!locals.IsBuilderRootedExpression(builderArgument) ||
+            // The builder is bound to the extension's receiver parameter —
+            // named arguments may reorder it away from position zero.
+            var receiverParameter = staticMethod.ReducedFrom?.Parameters[0]
+                ?? (staticMethod.Parameters.Length > 0 ? staticMethod.Parameters[0] : null);
+            ExpressionSyntax? builderArgument = null;
+            if (receiverParameter != null)
+            {
+                foreach (var candidate in invocation.ArgumentList.Arguments)
+                {
+                    if (candidate.NameColon?.Name.Identifier.Text == receiverParameter.Name)
+                    {
+                        builderArgument = candidate.Expression;
+                        break;
+                    }
+                }
+
+                builderArgument ??= invocation.ArgumentList.Arguments
+                    .Where(a => a.NameColon == null)
+                    .Skip(receiverParameter.Ordinal)
+                    .FirstOrDefault()?.Expression;
+            }
+
+            if (builderArgument == null ||
+                !locals.IsBuilderRootedExpression(builderArgument) ||
                 !TryResolvePropertyBuilderTarget(builderArgument, locals, cancellationToken,
                     out var extensionContext, out var extensionPropertyName) ||
                 extensionPropertyName == null)
@@ -5143,6 +5222,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             {
                 case MemberAccessExpressionSyntax memberAccess:
                     current = memberAccess.Expression;
+                    continue;
+                case MemberBindingExpressionSyntax memberBinding:
+                    // ?.Foo(...) — the receiver is the conditional's left side.
+                    current = memberBinding.Parent is ConditionalAccessExpressionSyntax bindingConditional
+                        ? bindingConditional.Expression
+                        : memberBinding;
+                    continue;
+                case ConditionalAccessExpressionSyntax conditionalAccess:
+                    current = conditionalAccess.Expression;
                     continue;
                 case InvocationExpressionSyntax invocation:
                     current = invocation.Expression;

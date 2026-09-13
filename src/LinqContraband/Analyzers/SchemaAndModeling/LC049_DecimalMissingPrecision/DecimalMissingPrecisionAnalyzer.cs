@@ -393,7 +393,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 if (property.DeclaredAccessibility != Accessibility.Public) continue;
                 if (!IsDecimal(property.Type)) continue;
                 if (!isOwned &&
-                    HasPrecisionSuppressingAttribute(property, scan, entityType, current)) continue;
+                    (HasPrecisionSuppressingAttribute(property, scan, entityType, current) ||
+                     // A `new` property hides the base member but EF keeps the
+                     // shared base mapping: [Precision] on the base declaration
+                     // still configures the column.
+                     (property.OverriddenProperty == null && !detached &&
+                      HasHiddenBasePrecisionAttribute(property, scan, entityType,
+                          current, modelEntities))))
+                    continue;
                 // [NotMapped] suppresses convention mapping, but an explicit
                 // Property() call maps the property anyway — fluent wins.
                 if (HasNotMappedAttributeInChain(property) &&
@@ -836,6 +843,42 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
         return false;
     }
+
+    /// <summary>
+    /// Whether a `new`-hidden property's shared EF mapping is configured by a
+    /// precision attribute on a mapped base declaration. EF keeps the base
+    /// mapping for hidden members, so [Precision] on Base.Price covers
+    /// Derived.Price when both entities are mapped.
+    /// </summary>
+    private static bool HasHiddenBasePrecisionAttribute(
+        IPropertySymbol property,
+        ConfigurationScan scan,
+        INamedTypeSymbol entityType,
+        INamedTypeSymbol declaringType,
+        HashSet<INamedTypeSymbol> modelEntities)
+    {
+        var hiddenBase = declaringType.BaseType;
+        while (hiddenBase != null && hiddenBase.SpecialType != SpecialType.System_Object)
+        {
+            if (scan.DetachedEntities.Contains(hiddenBase))
+                break;
+
+            var baseProperty = hiddenBase.GetMembers(property.Name)
+                .OfType<IPropertySymbol>()
+                .FirstOrDefault(m => !m.IsStatic);
+            if (baseProperty != null &&
+                IsTypeInModel(scan, hiddenBase, modelEntities) &&
+                HasPrecisionSuppressingAttribute(baseProperty, scan, entityType, hiddenBase))
+            {
+                return true;
+            }
+
+            hiddenBase = hiddenBase.BaseType;
+        }
+
+        return false;
+    }
+
 
     private static string[] AttributeSuppliedFacets(IPropertySymbol property)
     {
