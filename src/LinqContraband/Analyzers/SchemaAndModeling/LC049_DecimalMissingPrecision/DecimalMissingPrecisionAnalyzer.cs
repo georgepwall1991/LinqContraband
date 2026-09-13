@@ -1406,6 +1406,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         public HashSet<INamedTypeSymbol> ExplicitEntities { get; } =
             new(SymbolEqualityComparer.Default);
 
+        // [EntityTypeConfiguration] on a [NotMapped] entity runs once — at the
+        // first explicit Entity<T>() mapping; later lookups reuse the mapping.
+        public HashSet<INamedTypeSymbol> AttributeConfiguredEntities { get; } =
+            new(SymbolEqualityComparer.Default);
+
         // An explicit OwnsOne/OwnsMany call maps the navigation even when it
         // carries [NotMapped] or was Ignore()'d — fluent configuration wins.
         public HashSet<string> ExplicitOwnedNavigations { get; } =

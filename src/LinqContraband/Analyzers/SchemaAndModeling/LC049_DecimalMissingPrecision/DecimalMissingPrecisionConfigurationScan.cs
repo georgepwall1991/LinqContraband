@@ -579,8 +579,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                             if (firstMapping)
                                 scan.EntityRegistrationPositions[mapped.Type] =
                                     scan.CurrentPosition;
-                            if (!wasIgnored && !firstMapping &&
-                                !HasNotMappedAttribute(mapped.Type))
+                            var runsAttributeConfiguration = wasIgnored || firstMapping ||
+                                HasNotMappedAttribute(mapped.Type);
+                            if (runsAttributeConfiguration)
+                                runsAttributeConfiguration =
+                                    scan.AttributeConfiguredEntities.Add(mapped.Type) ||
+                                    wasIgnored;
+                            if (!runsAttributeConfiguration)
                             {
                                 FollowCallbackArguments(invocation, locals, compilationModel,
                                     scan, semanticModel, cancellationToken);
@@ -3958,24 +3963,49 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 is IParameterSymbol nameParameter &&
             locals.ParameterArguments.TryGetValue(nameParameter, out var boundName))
         {
+            // The bound expression may itself be a parameter of the caller's
+            // scope — a helper forwarding its name argument to another helper.
+            // Follow the enclosing-locals chain until the expression is not a
+            // bound parameter; the visited set stops recursive helpers.
+            var boundExpression = boundName;
+            var boundLocals = locals.EnclosingLocals;
+            var visited = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+            while (boundExpression is IdentifierNameSyntax chainedIdentifier &&
+                   boundLocals?.ParameterArguments != null)
+            {
+                var chainedModel = boundExpression.SyntaxTree == semanticModel.SyntaxTree
+                    ? semanticModel
+                    : locals.CompilationModel.Compilation.GetSemanticModel(
+                        boundExpression.SyntaxTree);
+                if (chainedModel.GetSymbolInfo(chainedIdentifier, cancellationToken).Symbol
+                        is not IParameterSymbol chainedParameter ||
+                    !visited.Add(chainedParameter) ||
+                    !boundLocals.ParameterArguments.TryGetValue(chainedParameter,
+                        out var next))
+                    break;
+
+                boundExpression = next;
+                boundLocals = boundLocals.EnclosingLocals;
+            }
+
             // The bound expression lives in the caller's tree — resolve it
             // against that tree's semantic model.
-            var callerModel = boundName.SyntaxTree == semanticModel.SyntaxTree
+            var callerModel = boundExpression.SyntaxTree == semanticModel.SyntaxTree
                 ? semanticModel
-                : locals.CompilationModel.Compilation.GetSemanticModel(boundName.SyntaxTree);
-            var boundConstant = callerModel.GetConstantValue(boundName, cancellationToken);
+                : locals.CompilationModel.Compilation.GetSemanticModel(boundExpression.SyntaxTree);
+            var boundConstant = callerModel.GetConstantValue(boundExpression, cancellationToken);
             if (boundConstant.HasValue && boundConstant.Value is string boundName2)
                 return boundName2;
 
-            var boundBody = boundName switch
+            var boundBody = boundExpression switch
             {
                 SimpleLambdaExpressionSyntax simple => simple.Body,
                 ParenthesizedLambdaExpressionSyntax parenthesized => parenthesized.Body,
                 _ => (CSharpSyntaxNode?)null
             };
 
-            if (boundBody is ExpressionSyntax boundExpression)
-                return ExtractLastMemberName(boundExpression);
+            if (boundBody is ExpressionSyntax boundMember)
+                return ExtractLastMemberName(boundMember);
         }
 
 

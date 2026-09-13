@@ -11008,4 +11008,73 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestInnocent_ForwardedNameAcrossHelpers()
+    {
+        // ConfigureMoney forwards its name parameter to ConfigurePrice; the
+        // binding resolves through both helper scopes to nameof(Order.Price).
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        private static void ConfigureMoney(ModelBuilder builder, string name)
+        {
+            ConfigurePrice(builder, name);
+        }
+
+        private static void ConfigurePrice(ModelBuilder builder, string name)
+        {
+            builder.Entity<Order>().Property<decimal>(name).HasPrecision(18, 4);
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            ConfigureMoney(modelBuilder, nameof(Order.Price));
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_NotMappedEntityRerunDoesNotRestore()
+    {
+        // [EntityTypeConfiguration] on a [NotMapped] entity runs once — at the
+        // first explicit Entity<Order>() mapping. A later Entity<Order>() is a
+        // lookup, not a remap, so the removal stands and Price warns.
+        var test = Usings + Mocks + @"
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>();
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasColumnType(null);
+            modelBuilder.Entity<Order>();
+        }
+    }
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasColumnType(""decimal(18,4)"");
+        }
+    }
+
+    [NotMapped]
+    [EntityTypeConfiguration(typeof(OrderConfiguration))]
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }
