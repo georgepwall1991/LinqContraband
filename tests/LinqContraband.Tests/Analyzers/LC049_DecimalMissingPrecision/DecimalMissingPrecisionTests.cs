@@ -155,6 +155,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
         public PropertyBuilder Property<TProperty>(System.Linq.Expressions.Expression<Func<TOwned, TProperty>> expression) => new PropertyBuilder();
         public OwnedNavigationBuilder<TOwner, TNew> OwnsOne<TNew>(System.Linq.Expressions.Expression<Func<TOwned, TNew>> navigation) => new OwnedNavigationBuilder<TOwner, TNew>();
         public OwnedNavigationBuilder<TOwner, TNew> OwnsOne<TNew>(System.Linq.Expressions.Expression<Func<TOwned, TNew>> navigation, Action<OwnedNavigationBuilder<TOwner, TNew>> buildAction) => new OwnedNavigationBuilder<TOwner, TNew>();
+        public OwnedNavigationBuilder<TOwner, TOwned> ToJson() => this;
     }
 
     public class PropertyBuilder
@@ -8598,5 +8599,141 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
 
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
+    [Fact]
+    public async Task TestInnocent_OwnsOneToJson_ShouldNotTrigger()
+    {
+        // ToJson() serializes the owned type into a JSON column — its decimals
+        // never map to decimal(18,2).
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total, b => b.ToJson());
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_OwnedTypeWithScalarConversion_ShouldNotTrigger()
+    {
+        // An explicit HasConversion on the navigation property maps Money as a
+        // scalar — EF creates no owned entity or Amount column.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Total)
+                .HasConversion<MoneyConverter>().HasPrecision(18, 4);
+        }
+    }
+
+    public class MoneyConverter { }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    [Microsoft.EntityFrameworkCore.Owned]
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_OwnedUsageDefeatedByGlobalRemoval_ShouldTrigger()
+    {
+        // A model-wide removal clears the facets an owned usage configured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total, b =>
+                b.Property(m => m.Amount).HasPrecision(18, 4));
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                {
+                    p.SetPrecision(null);
+                    p.SetScale(null);
+                }
+            }
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_DetachedBulkRemovalKeepsBaseAttribute_ShouldNotTrigger()
+    {
+        // Order.HasBaseType(null) detaches it from BaseOrder: iterating
+        // Order's metadata does not remove facets from the mapped base's
+        // shared property, so [Precision] on BaseOrder.Price still applies.
+        // Order's own mapping loses precision and warns once.
+        var test = Usings + Mocks + @"
+        public DbSet<BaseOrder> Bases { get; set; }
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().HasBaseType((Type)null);
+            foreach (var p in modelBuilder.Entity<Order>().Metadata.GetProperties())
+            {
+                p.SetPrecision(null);
+                p.SetScale(null);
+            }
+        }
+    }
+
+    public class BaseOrder
+    {
+        public int Id { get; set; }
+        [Microsoft.EntityFrameworkCore.Precision(18, 4)]
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Order : BaseOrder
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 
 }

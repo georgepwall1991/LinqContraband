@@ -178,6 +178,20 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     var ownedType = ResolveOwnedElementType(propertyType);
                     if (ownedType == null || !IsOwnedType(ownedType, scan.OwnedEntities)) continue;
 
+                    // An explicit scalar mapping (HasConversion/HasColumnType on
+                    // the navigation property) maps the value directly — EF
+                    // creates no owned entity or per-member columns for it.
+                    if (!explicitlyMappedNavigation &&
+                        (scan.ConfiguredFacets.Contains(
+                             GetPropertyKey(entity, property.Name) + "|conversion") ||
+                         scan.ConfiguredFacets.Contains(
+                             GetPropertyKey(entity, property.Name) + "|columntype") ||
+                         scan.ConfiguredFacets.Contains(
+                             GetPropertyKey(currentEntity, property.Name) + "|conversion") ||
+                         scan.ConfiguredFacets.Contains(
+                             GetPropertyKey(currentEntity, property.Name) + "|columntype")))
+                        continue;
+
                     // Implicit [Owned] discovery follows EF's reference-navigation
                     // convention: a getter-only reference maps nothing. Explicit
                     // OwnsOne calls and collection navigations are unaffected.
@@ -508,8 +522,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         // Each owned navigation produces a separate EF mapping; the property is only
         // fully configured when every usage configures it — by fluent calls or by
         // an attribute the usage did not remove.
-        if (!scan.OwnedUsages.TryGetValue(ownedType, out var usages) || usages.Count == 0)
+        if (!scan.OwnedUsages.TryGetValue(ownedType, out var usages))
             return false;
+
+        // ToJson() usages serialize into a JSON column — no decimal(18,2)
+        // mapping — so only relational usages need configuration.
+        usages = usages.Where(u =>
+                !scan.JsonOwnedNavigations.Contains(u.Owner.ToDisplayString() + "|" + u.Navigation))
+            .ToList();
+        if (usages.Count == 0)
+            return true;
 
         var attributeFacets = AttributeSuppliedFacets(property);
         for (var overridden = property.OverriddenProperty;
@@ -597,7 +619,19 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         string propertyName)
     {
         var key = GetOwnedPropertyKey(owner, navigation, propertyName);
-        return scan.ConfiguredProperties.Contains(key) || scan.IgnoredProperties.Contains(key);
+        if (scan.IgnoredProperties.Contains(key))
+            return true;
+
+        if (!scan.ConfiguredProperties.Contains(key))
+            return false;
+
+        // A model-wide removal clears the facets it names on owned columns too;
+        // a later usage-level call restores them.
+        return scan.GlobalRemovedFacets.Count == 0 ||
+            scan.ConfiguredFacets.Any(f =>
+                f.StartsWith(key + "|", System.StringComparison.Ordinal) &&
+                (!scan.GlobalRemovedFacets.Contains(f.Substring(key.Length + 1)) ||
+                 scan.GloballyRestoredFacets.Contains(f)));
     }
 
     private static INamedTypeSymbol? FindNavigationDeclaringType(INamedTypeSymbol owner, string navigation)
@@ -848,6 +882,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         {
             foreach (var usage in usages)
             {
+                // A JSON-mapped usage has no relational column to remove facets
+                // from.
+                if (scan.JsonOwnedNavigations.Contains(
+                        usage.Owner.ToDisplayString() + "|" + usage.Navigation))
+                    continue;
+
                 var key = GetOwnedPropertyKey(usage.Owner, usage.Navigation, propertyName);
                 if (facetList.All(facet =>
                         scan.RemovedFacets.Contains(key + "|" + facet) ||
@@ -1149,6 +1189,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         public HashSet<IAssemblySymbol> AppliedAssemblies { get; } =
             new(SymbolEqualityComparer.Default);
 
+
+        // OwnsOne(o => o.Total, b => b.ToJson()) serializes the owned type into
+        // a JSON column — its decimals never map to decimal(18,2) columns.
+        public HashSet<string> JsonOwnedNavigations { get; } =
+            new(System.StringComparer.Ordinal);
 
         public void AddOwnedUsage(INamedTypeSymbol ownedType, INamedTypeSymbol owner, string navigation)
         {

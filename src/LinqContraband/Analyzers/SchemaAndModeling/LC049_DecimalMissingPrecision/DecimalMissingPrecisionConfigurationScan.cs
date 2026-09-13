@@ -373,6 +373,28 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         semanticModel, cancellationToken);
                     break;
 
+                case "ToJson":
+                    // OwnsOne(o => o.Total, b => b.ToJson()) serializes the owned
+                    // type into a JSON column — no decimal(18,2) mapping.
+                    if (locals.IsBuilderRooted(invocation))
+                    {
+                        var ownsCall = FindCallInReceiverChain(invocation, "OwnsOne")
+                            ?? FindCallInReceiverChain(invocation, "OwnsMany")
+                            ?? FindEnclosingOwnsCall(invocation);
+                        if (ownsCall != null)
+                        {
+                            var jsonOwner = ResolveOwnerEntity(ownsCall, locals,
+                                cancellationToken);
+                            var jsonNavigation = ExtractNavigationName(ownsCall,
+                                locals.SemanticModel, cancellationToken);
+                            if (jsonOwner.Type != null && jsonNavigation != null)
+                                scan.JsonOwnedNavigations.Add(
+                                    jsonOwner.Type.ToDisplayString() + "|" + jsonNavigation);
+                        }
+                    }
+                    break;
+
+
                 case "Owned":
                     // modelBuilder.Owned<Money>() / Owned(typeof(Money)) registers
                     // an owned type without a navigation: its decimals map into
@@ -1983,7 +2005,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                             // independently, so removing A's facets must not
                             // defeat the attribute B still uses.
                             if (!SymbolEqualityComparer.Default.Equals(currentType, target.Type) &&
-                                IsTypeInModel(scan, currentType, scan.ModelEntities))
+                                IsTypeInModel(scan, currentType, scan.ModelEntities) &&
+                                !PathCrossesDetached(scan, target.Type, currentType))
                                 affected.Add(GetPropertyKey(currentType, member.Name));
                         }
 
@@ -2025,7 +2048,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
                             restored.Add(GetPropertyKey(target.Type, member.Name));
                             if (!SymbolEqualityComparer.Default.Equals(currentType, target.Type) &&
-                                IsTypeInModel(scan, currentType, scan.ModelEntities))
+                                IsTypeInModel(scan, currentType, scan.ModelEntities) &&
+                                !PathCrossesDetached(scan, target.Type, currentType))
                                 restored.Add(GetPropertyKey(currentType, member.Name));
                         }
 
