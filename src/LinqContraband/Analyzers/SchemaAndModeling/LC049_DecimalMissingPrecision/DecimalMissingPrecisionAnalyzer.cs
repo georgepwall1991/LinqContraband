@@ -438,6 +438,33 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                         overridden = overridden.OverriddenProperty;
                     }
 
+                    // A `new` property hides the base member but EF keeps the
+                    // shared base mapping: configuring
+                    // Entity<Base>().Property(p => p.Price) covers Order.Price.
+                    // OverriddenProperty is null for hidden members, so walk the
+                    // CLR bases looking for a same-named mapped property.
+                    if (!configured && !detached && property.OverriddenProperty == null)
+                    {
+                        var hiddenBase = current.BaseType;
+                        while (hiddenBase != null &&
+                               hiddenBase.SpecialType != SpecialType.System_Object)
+                        {
+                            if (scan.DetachedEntities.Contains(hiddenBase))
+                                break;
+                            if (hiddenBase.GetMembers(property.Name)
+                                    .OfType<IPropertySymbol>()
+                                    .Any(m => !m.IsStatic) &&
+                                IsTypeInModel(scan, hiddenBase, modelEntities) &&
+                                IsConfiguredOrIgnored(scan, hiddenBase, property.Name))
+                            {
+                                configured = true;
+                                break;
+                            }
+
+                            hiddenBase = hiddenBase.BaseType;
+                        }
+                    }
+
                     // EF shares one mapped property across the hierarchy: configuring
                     // Entity<Derived>().Property(p => p.Price) also configures the
                     // property BaseOrder.Price maps to.
@@ -536,7 +563,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             // facet the attribute supplies.
             var attributeCovered = attributeFacets.Length > 0 &&
                 !attributeFacets.All(facet =>
-                    scan.RemovedFacets.Contains(usageKey + "|" + facet));
+                    scan.RemovedFacets.Contains(usageKey + "|" + facet) ||
+                    (scan.GlobalRemovedFacets.Contains(facet) &&
+                     !scan.GloballyRestoredFacets.Contains(usageKey + "|" + facet)));
             if (attributeCovered)
                 continue;
 
@@ -675,11 +704,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             {
                 // Fluent configuration overrides attributes: a null-valued setter
                 // that removed every facet the attribute supplies defeats it.
+                var entityKey = GetPropertyKey(entityType, property.Name);
+                var declaringKey = GetPropertyKey(declaringType, property.Name);
                 var defeated = suppliedFacets.All(facet =>
-                    scan.RemovedFacets.Contains(
-                        GetPropertyKey(entityType, property.Name) + "|" + facet) ||
-                    scan.RemovedFacets.Contains(
-                        GetPropertyKey(declaringType, property.Name) + "|" + facet));
+                    scan.RemovedFacets.Contains(entityKey + "|" + facet) ||
+                    scan.RemovedFacets.Contains(declaringKey + "|" + facet) ||
+                    (scan.GlobalRemovedFacets.Contains(facet) &&
+                     !scan.GloballyRestoredFacets.Contains(entityKey + "|" + facet) &&
+                     !scan.GloballyRestoredFacets.Contains(declaringKey + "|" + facet)));
                 if (!defeated)
                     return true;
             }
@@ -789,20 +821,23 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         var declaringKey = GetPropertyKey(declaringType, propertyName);
         var facetList = facets as IList<string> ?? facets.ToList();
         var removed = facetList.All(facet =>
-            scan.GlobalRemovedFacets.Contains(facet) ||
+            (scan.GlobalRemovedFacets.Contains(facet) &&
+             !scan.GloballyRestoredFacets.Contains(entityKey + "|" + facet) &&
+             !scan.GloballyRestoredFacets.Contains(declaringKey + "|" + facet)) ||
             scan.RemovedFacets.Contains(entityKey + "|" + facet) ||
             scan.RemovedFacets.Contains(declaringKey + "|" + facet));
         if (removed)
             return true;
 
-        // Each owned usage is a distinct column: one usage must remove every
-        // facet; removals across usages do not combine.
         if (scan.OwnedUsages.TryGetValue(entityType, out var usages))
         {
             foreach (var usage in usages)
             {
                 var key = GetOwnedPropertyKey(usage.Owner, usage.Navigation, propertyName);
-                if (facetList.All(facet => scan.RemovedFacets.Contains(key + "|" + facet)))
+                if (facetList.All(facet =>
+                        scan.RemovedFacets.Contains(key + "|" + facet) ||
+                        (scan.GlobalRemovedFacets.Contains(facet) &&
+                         !scan.GloballyRestoredFacets.Contains(key + "|" + facet))))
                     return true;
             }
         }
@@ -820,12 +855,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             return false;
 
         // A model-wide removal (SetPrecision(null) over every entity's
-        // properties) clears the facets it names; the property stays
-        // configured only while some recorded facet survives.
+        // properties) clears the facets it names; a later property-level call
+        // restores them.
         return scan.GlobalRemovedFacets.Count == 0 ||
             scan.ConfiguredFacets.Any(f =>
                 f.StartsWith(key + "|", System.StringComparison.Ordinal) &&
-                !scan.GlobalRemovedFacets.Contains(f.Substring(key.Length + 1)));
+                (!scan.GlobalRemovedFacets.Contains(f.Substring(key.Length + 1)) ||
+                 scan.GloballyRestoredFacets.Contains(f)));
     }
 
     private static bool HasNotMappedAttributeInChain(IPropertySymbol property)
@@ -1019,6 +1055,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         // configures decimals for that entity only — not model-wide.
         public HashSet<INamedTypeSymbol> ConfiguredEntityDecimals { get; } =
             new(SymbolEqualityComparer.Default);
+        // Facets a property-level call reconfigured after a model-wide removal:
+        // write order wins, so these defeat GlobalRemovedFacets.
+        public HashSet<string> GloballyRestoredFacets { get; } =
+            new(System.StringComparer.Ordinal);
+
 
         // An explicit Entity<T>() call maps the entity even when the class carries
         // [NotMapped] — fluent configuration overrides the annotation.

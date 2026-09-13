@@ -94,6 +94,7 @@ namespace Microsoft.EntityFrameworkCore
     {
         public static PropertyBuilder HasColumnType(PropertyBuilder builder, string typeName) => builder;
         public static PropertyBuilder HasColumnName(this PropertyBuilder builder, string name) => builder;
+        public static PropertyBuilder HasColumnOrder(this PropertyBuilder builder, int order) => builder;
     }
 }
 
@@ -7729,19 +7730,28 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
     }
 
     [Fact]
-    public async Task TestInnocent_IgnoreNameofEntity_ShouldNotTrigger()
+    public async Task TestCrime_IgnoreNameofShortName_StillMapped()
     {
-        // Ignore(nameof(Order)) resolves the constant to the entity's short
-        // name and removes it from the model.
+        // Ignore(nameof(Order)) passes "Order", but EF matches the string
+        // overload against the entity's full name ("Domain.Order"): the entity
+        // stays mapped and its unconfigured decimal still warns.
         var test = Usings + Mocks + @"
-        public DbSet<Order> Orders { get; set; }
+        public DbSet<Domain.Order> Orders { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
-            modelBuilder.Ignore(nameof(Order));
+            modelBuilder.Ignore(nameof(Domain.Order));
         }
     }
-" + OrderEntity + @"
+
+    namespace Domain
+    {
+        public class Order
+        {
+            public int Id { get; set; }
+            public decimal {|LC049:Price|} { get; set; }
+        }
+    }
 }";
 
         await VerifyCS.VerifyAnalyzerAsync(test);
@@ -8099,4 +8109,173 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
 
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
+    [Fact]
+    public async Task TestCrime_HasColumnOrderOnly_ShouldTrigger()
+    {
+        // HasColumnOrder configures column order, not precision — it must not
+        // suppress LC049.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasColumnOrder(0);
+        }
+    }
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_PropertySetAfterModelWideRemoval_ShouldNotTrigger()
+    {
+        // A model-wide removal clears precision and scale; a later
+        // property-level HasPrecision restores both facets — write order wins.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                {
+                    p.SetPrecision(null);
+                    p.SetScale(null);
+                }
+            }
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_PropertyRemovalAfterModelWideSet_ShouldTrigger()
+    {
+        // A resolvable model-wide set records facets, not an irreversible
+        // opaque flag: a later property-level removal still defeats it.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                {
+                    p.SetPrecision(18);
+                    p.SetScale(4);
+                }
+            }
+            var prop = modelBuilder.Entity<Order>().Property(o => o.Price);
+            prop.Metadata.SetPrecision(null);
+            prop.Metadata.SetScale(null);
+        }
+    }
+" + OrderEntityMarked + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_ModelWideRemovalDefeatsPrecisionAttribute_ShouldTrigger()
+    {
+        // [Precision(18, 4)] is defeated when a model-wide metadata loop
+        // removes both facets it supplies.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                {
+                    p.SetPrecision(null);
+                    p.SetScale(null);
+                }
+            }
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        [Microsoft.EntityFrameworkCore.Precision(18, 4)]
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_AssemblyLocalResolvesToOtherAssembly_ShouldNotTrigger()
+    {
+        // var asm = typeof(string).Assembly resolves to corlib, so the
+        // precision-clearing configuration in this assembly is never applied.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+            var asm = typeof(string).Assembly;
+            modelBuilder.ApplyConfigurationsFromAssembly(asm);
+        }
+    }
+
+    public class OrderConfig : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            var p = builder.Property(o => o.Price);
+            p.Metadata.SetPrecision(null);
+            p.Metadata.SetScale(null);
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_NewShadowedPropertyConfiguredOnBase_ShouldNotTrigger()
+    {
+        // Order declares `new decimal Price`, hiding BaseOrder.Price, but EF
+        // keeps the shared base mapping: configuring
+        // Entity<BaseOrder>().Property(p => p.Price) covers Order.Price.
+        var test = Usings + Mocks + @"
+        public DbSet<BaseOrder> Bases { get; set; }
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<BaseOrder>().Property(p => p.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class BaseOrder
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Order : BaseOrder
+    {
+        public new decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }

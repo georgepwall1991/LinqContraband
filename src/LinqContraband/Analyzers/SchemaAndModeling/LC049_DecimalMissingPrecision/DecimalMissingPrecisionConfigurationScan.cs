@@ -702,7 +702,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return false;
 
         return method.Name is "HasDefaultValue" or "HasDefaultValueSql" or
-            "HasColumnName" or "HasComment" or "HasMaxLength" or
+            "HasColumnName" or "HasColumnOrder" or "HasComment" or "HasMaxLength" or
             "IsUnicode" or "IsFixedLength" or "IsRequired" or
             "HasSentinel" or "HasValueGenerator" or "ValueGeneratedOnAdd" or
             "ValueGeneratedNever" or "ValueGeneratedOnUpdate" or
@@ -1981,16 +1981,28 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return;
         }
 
-        // An unfiltered model-wide removal (GetEntityTypes() → GetProperties() →
-        // SetPrecision(null)) clears the facet on every decimal property.
+        // An unfiltered model-wide iteration (GetEntityTypes() → GetProperties()
+        // → SetPrecision(...)) writes the facet on every decimal property.
+        // Write order decides: a removal clears the facet globally and undoes
+        // earlier global sets; a set records the facet globally and undoes an
+        // earlier global removal. Per-property removals still defeat the set.
         if (removesConfiguration)
         {
             foreach (var facet in facets)
+            {
                 scan.GlobalRemovedFacets.Add(facet);
+                scan.GlobalDecimalFacets.Remove(facet);
+                scan.GlobalNullableDecimalFacets.Remove(facet);
+            }
         }
         else
         {
-            scan.GlobalDecimalOpaque = true;
+            foreach (var facet in facets)
+            {
+                scan.GlobalDecimalFacets.Add(facet);
+                scan.GlobalNullableDecimalFacets.Add(facet);
+                scan.GlobalRemovedFacets.Remove(facet);
+            }
         }
     }
 
@@ -2095,7 +2107,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 semanticModel.GetTypeInfo(ignoreAccess.Expression, cancellationToken).Type) &&
             locals.IsModelBuilderReceiver(invocation))
         {
-            var ignored = compilationModel.FindTypeByNameOrUniqueShortName(entityName,
+            var ignored = compilationModel.FindTypeByNameExact(entityName,
                 cancellationToken);
             if (ignored != null)
             {
@@ -2182,6 +2194,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 {
                     scan.ConfiguredFacets.Add(key + "|" + facet);
                     scan.RemovedFacets.Remove(key + "|" + facet);
+                    if (scan.GlobalRemovedFacets.Contains(facet))
+                        scan.GloballyRestoredFacets.Add(key + "|" + facet);
                 }
             // Ignore discards earlier configuration; a later explicit Property()
             // mapping (RecordIncludedProperty) restores it without the precision.
@@ -2201,6 +2215,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 {
                     scan.ConfiguredFacets.Add(key + "|" + facet);
                     scan.RemovedFacets.Remove(key + "|" + facet);
+                    // A property-level call after a model-wide removal restores
+                    // the facet: EF applies writes in order.
+                    if (scan.GlobalRemovedFacets.Contains(facet))
+                        scan.GloballyRestoredFacets.Add(key + "|" + facet);
                 }
             else
             {
@@ -2457,15 +2475,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             // A predicate filters which configurations apply.
             //   ApplyConfigurationsFromAssembly(asm, t => t == typeof(OtherConfig))
             if (!TryEvaluatePredicate(predicateArgument, assemblyArgument,
-                compilationModel, scan, semanticModel, cancellationToken))
+                compilationModel, scan, semanticModel, locals, cancellationToken))
             {
                 // Unanalyzable predicate: assume everything in the assembly applies.
                 if (assemblyArgument != null)
                 {
                     AddAssemblyArgument(assemblyArgument, compilationModel, scan, semanticModel,
-                        cancellationToken);
+                        locals, cancellationToken);
                     if (ResolveAssemblyArgument(assemblyArgument, compilationModel,
-                            semanticModel, cancellationToken) is { } fallbackAssembly)
+                            semanticModel, locals, cancellationToken) is { } fallbackAssembly)
                     {
                         callAssemblies.Add(fallbackAssembly);
                     }
@@ -2475,9 +2493,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         else
         {
             AddAssemblyArgument(assemblyArgument!, compilationModel, scan, semanticModel,
-                cancellationToken);
+                locals, cancellationToken);
             if (ResolveAssemblyArgument(assemblyArgument!, compilationModel,
-                    semanticModel, cancellationToken) is { } resolved)
+                    semanticModel, locals, cancellationToken) is { } resolved)
             {
                 callAssemblies.Add(resolved);
             }
@@ -2566,6 +2584,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         CompilationModel compilationModel,
         ConfigurationScan scan,
         SemanticModel semanticModel,
+        BuilderLocals locals,
         CancellationToken cancellationToken)
     {
         // Understood shapes:
@@ -2589,7 +2608,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             // belong to the scanned assembly and be instantiable.
             var assembly = assemblyArgument != null
                 ? ResolveAssemblyArgument(assemblyArgument, compilationModel,
-                    semanticModel, cancellationToken)
+                    semanticModel, locals, cancellationToken)
                 : compilationModel.Compilation.Assembly;
             foreach (var type in included)
             {
@@ -2618,7 +2637,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             // same assembly without them.
             var assembly = assemblyArgument != null
                 ? ResolveAssemblyArgument(assemblyArgument, compilationModel,
-                    semanticModel, cancellationToken)
+                    semanticModel, locals, cancellationToken)
                 : compilationModel.Compilation.Assembly;
             if (assembly == null)
                 return false;
@@ -2772,9 +2791,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         CompilationModel compilationModel,
         ConfigurationScan scan,
         SemanticModel semanticModel,
+        BuilderLocals locals,
         CancellationToken cancellationToken)
     {
-        var assembly = ResolveAssemblyArgument(expression, compilationModel, semanticModel, cancellationToken);
+        var assembly = ResolveAssemblyArgument(expression, compilationModel, semanticModel,
+            locals, cancellationToken);
         if (assembly != null)
             scan.AppliedAssemblies.Add(assembly);
     }
@@ -2783,10 +2804,26 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         ExpressionSyntax expression,
         CompilationModel compilationModel,
         SemanticModel semanticModel,
+        BuilderLocals locals,
         CancellationToken cancellationToken)
     {
+        // var asm = typeof(SomeType).Assembly; ApplyConfigurationsFromAssembly(asm)
+        // — chase identifier locals to their reaching writes first.
+        var current = expression;
+        var guard = 0;
+        while (current is IdentifierNameSyntax identifier && guard++ < 8)
+        {
+            if (semanticModel.GetSymbolInfo(identifier, cancellationToken).Symbol
+                    is not ILocalSymbol local ||
+                locals.FindReachingWrite(local, current.SpanStart) is not { } write ||
+                ReferenceEquals(write, current))
+                break;
+
+            current = write;
+        }
+
         // typeof(SomeType).Assembly — unwrap the member access to the typeof operand.
-        if (expression is MemberAccessExpressionSyntax memberAccess &&
+        if (current is MemberAccessExpressionSyntax memberAccess &&
             memberAccess.Name.Identifier.Text == "Assembly" &&
             memberAccess.Expression is TypeOfExpressionSyntax typeOf &&
             ResolveTypeSyntax(typeOf.Type, compilationModel, semanticModel, cancellationToken) is
@@ -2797,7 +2834,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         // A bare typeof(SomeType) is not an assembly; anything else (variables,
         // Assembly.GetExecutingAssembly(), ...) resolves to the current assembly.
-        return expression is TypeOfExpressionSyntax ? null : compilationModel.Compilation.Assembly;
+        return current is TypeOfExpressionSyntax ? null : compilationModel.Compilation.Assembly;
     }
 
     private static InvocationExpressionSyntax? FindCallInReceiverChain(

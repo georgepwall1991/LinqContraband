@@ -61,32 +61,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return null;
         }
 
-        /// <summary>
-        /// Ignore("Order")/Ignore(nameof(Order)) resolves a unique short name too;
-        /// unlike Entity(string), an ambiguous short name binds nothing.
-        /// </summary>
-        public INamedTypeSymbol? FindTypeByNameOrUniqueShortName(
-            string typeName, CancellationToken cancellationToken)
-        {
-            var exact = FindTypeByNameExact(typeName, cancellationToken);
-            if (exact != null)
-                return exact;
-
-            INamedTypeSymbol? match = null;
-            foreach (var type in GetAllTypes(cancellationToken))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (type.Name != typeName)
-                    continue;
-
-                if (match != null)
-                    return null;
-
-                match = type;
-            }
-
-            return match;
-        }
 
         /// <summary>
         /// EF's entity-name form: namespace-qualified with '+' between nested

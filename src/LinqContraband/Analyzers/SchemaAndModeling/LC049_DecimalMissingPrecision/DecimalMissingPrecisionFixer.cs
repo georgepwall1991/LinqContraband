@@ -178,7 +178,7 @@ public sealed class DecimalMissingPrecisionFixer : CodeFixProvider
             // [Index] collides with Microsoft.EntityFrameworkCore.IndexAttribute.
             // Match by name across every arity — DbSet<T> collides with
             // Microsoft.EntityFrameworkCore.DbSet<TEntity> too.
-            foreach (var candidate in new[] { name.Identifier.Text, name.Identifier.Text + "Attribute" })
+            foreach (var candidate in new[] { name.Identifier.ValueText, name.Identifier.ValueText + "Attribute" })
             {
                 foreach (var efType in EfCoreTypesNamed(compilation, candidate))
                 {
