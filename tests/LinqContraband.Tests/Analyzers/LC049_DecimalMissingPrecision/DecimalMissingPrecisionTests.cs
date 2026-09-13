@@ -7497,5 +7497,207 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestCrime_HasBaseTypeNullOnConfigureParameter_ShouldTrigger()
+    {
+        // builder.HasBaseType(null) inside IEntityTypeConfiguration<Derived>
+        // detaches Derived: Base's precision no longer covers Derived's column.
+        var test = Usings + Mocks + @"
+        public DbSet<Base> Bases { get; set; }
+        public DbSet<Derived> Deriveds { get; set; }
 
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfiguration(new DerivedConfiguration());
+            modelBuilder.Entity<Base>().Property(b => b.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class DerivedConfiguration : IEntityTypeConfiguration<Derived>
+    {
+        public void Configure(EntityTypeBuilder<Derived> builder)
+        {
+            builder.HasBaseType(null);
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Derived : Base
+    {
+        public new decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_ReassignedHelperParameterRetargets_ShouldTrigger()
+    {
+        // order = invoice retargets the parameter: the precision lands on
+        // Invoice.Price, leaving Order.Price unconfigured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            Configure(modelBuilder.Entity<Order>(), modelBuilder.Entity<Invoice>());
+        }
+
+        private static void Configure(EntityTypeBuilder order, EntityTypeBuilder invoice)
+        {
+            order = invoice;
+            order.Property(""Price"").HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_GenericIgnoreInHelper_ShouldNotTrigger()
+    {
+        // IgnoreEntity<Order>(modelBuilder) substitutes T = Order inside the
+        // helper: builder.Ignore<T>() removes Order from the model.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            IgnoreEntity<Order>(modelBuilder);
+        }
+
+        private static void IgnoreEntity<T>(ModelBuilder builder) where T : class
+        {
+            builder.Ignore<T>();
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_NamedArgumentAssemblyPredicate_ShouldNotTrigger()
+    {
+        // Named arguments bind by parameter: the predicate includes only
+        // OrderConfiguration, which sets precision.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfigurationsFromAssembly(
+                predicate: t => t == typeof(OrderConfiguration),
+                assembly: typeof(MyDbContext).Assembly);
+        }
+    }
+
+    public class OrderConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            builder.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class EmptyConfiguration : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_RemovalStopsAtDetachedIntermediate_ShouldTrigger()
+    {
+        // Middle.HasBaseType(null) breaks sharing between Derived and Base:
+        // Derived's removal must not clear Base's recorded precision.
+        var test = Usings + Mocks + @"
+        public DbSet<Base> Bases { get; set; }
+        public DbSet<Derived> Deriveds { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Middle>().HasBaseType(null);
+            modelBuilder.Entity<Base>().Property(b => b.Price).HasPrecision(18, 4);
+            var p = modelBuilder.Entity<Derived>().Property(d => d.Price).Metadata;
+            p.SetPrecision(null);
+            p.SetScale(null);
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Middle : Base
+    {
+    }
+
+    public class Derived : Middle
+    {
+        public new decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ForeignHasBaseType_ShouldNotTrigger()
+    {
+        // HasBaseType(null) on another ModelBuilder detaches nothing in this
+        // context: Derived still shares Base's configured column.
+        var test = Usings + Mocks + @"
+        public DbSet<Base> Bases { get; set; }
+        public DbSet<Derived> Deriveds { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            new ModelBuilder().Entity<Derived>().HasBaseType(null);
+            modelBuilder.Entity<Base>().Property(b => b.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Derived : Base
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
 }

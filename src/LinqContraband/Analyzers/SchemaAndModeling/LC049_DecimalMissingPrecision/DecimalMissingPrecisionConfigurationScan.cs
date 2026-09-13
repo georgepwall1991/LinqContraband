@@ -441,7 +441,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
                 case "HasBaseType":
                     // Entity<Derived>().HasBaseType(null) detaches the entity
-                    // from its CLR base; a non-null call reattaches it.
+                    // from its CLR base; a non-null call reattaches it. Only
+                    // calls on this model's builder mutate this context's
+                    // hierarchy.
+                    if (!locals.IsBuilderRooted(invocation))
+                        break;
+
                     var entityCall = FindCallInReceiverChain(invocation, "Entity");
                     INamedTypeSymbol? baseTarget = null;
                     if (entityCall != null)
@@ -451,11 +456,34 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     }
                     else if (ExtractRootIdentifier(invocation) is { } rootIdentifier &&
                              semanticModel.GetSymbolInfo(rootIdentifier, cancellationToken)
-                                 .Symbol is ILocalSymbol builderLocal &&
-                             locals.ResolveLocal(builderLocal, invocation.SpanStart)
-                                 is { Kind: LocalKind.Entity, EntityType: { } localEntity })
+                                 .Symbol is { } rootSymbol)
                     {
-                        baseTarget = localEntity;
+                        // builder.HasBaseType(null) inside a configuration or
+                        // helper — the receiver is a bound parameter or a local.
+                        if (rootSymbol is ILocalSymbol builderLocal &&
+                            locals.ResolveLocal(builderLocal, invocation.SpanStart)
+                                is { Kind: LocalKind.Entity, EntityType: { } localEntity })
+                        {
+                            baseTarget = localEntity;
+                        }
+                        else if (rootSymbol is IParameterSymbol builderParameter)
+                        {
+                            // A bound helper parameter resolves to its argument's
+                            // entity; an unbound one (Configure's builder) targets
+                            // the context's entity.
+                            if (locals.ParameterEntities != null &&
+                                locals.ParameterEntities.TryGetValue(builderParameter,
+                                    out var boundEntity) &&
+                                !boundEntity.IsOwned &&
+                                boundEntity.EntityType != null)
+                            {
+                                baseTarget = boundEntity.EntityType;
+                            }
+                            else
+                            {
+                                baseTarget = locals.DefaultContext.EntityType;
+                            }
+                        }
                     }
 
                     if (baseTarget != null)
@@ -538,7 +566,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             memberAccess.Name is GenericNameSyntax generic &&
             generic.TypeArgumentList.Arguments.Count == 1 &&
             ResolveTypeSyntax(generic.TypeArgumentList.Arguments[0], compilationModel,
-                semanticModel, cancellationToken) is { } ignored)
+                semanticModel, cancellationToken, locals) is { } ignored)
         {
             scan.IgnoredConventionTypes.Add(ignored);
             return;
@@ -548,7 +576,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         // excludes the CLR type the same way.
         if (invocation.ArgumentList.Arguments.Count == 1 &&
             invocation.ArgumentList.Arguments[0].Expression is TypeOfExpressionSyntax typeOf &&
-            ResolveTypeSyntax(typeOf.Type, compilationModel, semanticModel, cancellationToken)
+            ResolveTypeSyntax(typeOf.Type, compilationModel, semanticModel, cancellationToken, locals)
                 is { } ignoredType)
         {
             scan.IgnoredConventionTypes.Add(ignoredType);
@@ -1507,16 +1535,19 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 return;
 
             // A detached source entity (HasBaseType(null)) shares no mapped
-            // property with its CLR base: the removal stays local.
+            // property with its CLR base: the removal stays local. An
+            // intermediate detached base (Middle.HasBaseType(null) in
+            // Derived : Middle : Base) breaks sharing the same way.
             var shared = IsTypeInModel(scan, declaredOn, scan.ModelEntities) &&
-                         !scan.DetachedEntities.Contains(context.EntityType);
+                         !PathCrossesDetached(scan, context.EntityType, declaredOn);
             foreach (var candidate in scan.ModelEntities.Concat(
                          new[] { context.EntityType }))
             {
-                // A detached entity (HasBaseType(null)) shares no mapped
-                // property with its CLR base: removals stay on it alone.
-                if (scan.DetachedEntities.Contains(candidate) &&
-                    !SymbolEqualityComparer.Default.Equals(candidate, context.EntityType))
+                // A detached entity — or one whose chain to the declaring type
+                // crosses a detached base — shares no mapped property with it:
+                // removals stay on it alone.
+                if (!SymbolEqualityComparer.Default.Equals(candidate, context.EntityType) &&
+                    PathCrossesDetached(scan, candidate, declaredOn))
                     continue;
 
                 if (!shared &&
@@ -1538,6 +1569,31 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     scan.ConfiguredProperties.Remove(key);
             }
         }
+    }
+
+    /// <summary>
+    /// Whether the CLR chain from <paramref name="type"/> up to
+    /// <paramref name="declaredOn"/> crosses a detached entity
+    /// (HasBaseType(null)). A detached boundary means EF maps the property
+    /// independently below it.
+    /// </summary>
+    private static bool PathCrossesDetached(
+        ConfigurationScan scan,
+        INamedTypeSymbol type,
+        INamedTypeSymbol declaredOn)
+    {
+        var current = type;
+        while (current != null &&
+               !SymbolEqualityComparer.Default.Equals(current, declaredOn) &&
+               current.SpecialType != SpecialType.System_Object)
+        {
+            if (scan.DetachedEntities.Contains(current))
+                return true;
+
+            current = current.BaseType;
+        }
+
+        return false;
     }
 
     private static INamedTypeSymbol? FindPropertyDeclaringType(
@@ -1886,7 +1942,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 return;
 
             var ignored = ResolveTypeSyntax(generic.TypeArgumentList.Arguments[0], compilationModel,
-                semanticModel, cancellationToken);
+                semanticModel, cancellationToken, locals);
             if (ignored != null)
             {
                 scan.IgnoredEntities.Add(ignored);
@@ -1903,7 +1959,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 return;
 
             var ignored = ResolveTypeSyntax(typeOf.Type, compilationModel, semanticModel,
-                cancellationToken);
+                cancellationToken, locals);
             if (ignored != null)
             {
                 scan.IgnoredEntities.Add(ignored);
@@ -2256,24 +2312,40 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         var filteredBefore = scan.FilteredAssemblies.Count;
         var callAssemblies = new List<IAssemblySymbol>();
 
-        if (invocation.ArgumentList.Arguments.Count == 0)
+        // Bind arguments by parameter name: named arguments may reorder
+        // (predicate: ..., assembly: ...).
+        var method = semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol
+            as IMethodSymbol;
+        ExpressionSyntax? assemblyArgument = null;
+        ExpressionSyntax? predicateArgument = null;
+        var arguments = invocation.ArgumentList.Arguments;
+        for (var i = 0; i < arguments.Count; i++)
+        {
+            var parameterName = arguments[i].NameColon?.Name.Identifier.Text;
+            if (parameterName == null && method != null && i < method.Parameters.Length)
+                parameterName = method.Parameters[i].Name;
+
+            if (parameterName == "predicate" || parameterName == "configurationTypeFilter")
+                predicateArgument = arguments[i].Expression;
+            else if (assemblyArgument == null)
+                assemblyArgument = arguments[i].Expression;
+        }
+
+        if (assemblyArgument == null && predicateArgument == null)
         {
             scan.AppliedAssemblies.Add(compilationModel.Compilation.Assembly);
             callAssemblies.Add(compilationModel.Compilation.Assembly);
         }
-        else
+        else if (predicateArgument != null)
         {
-            var assemblyArgument = invocation.ArgumentList.Arguments[0].Expression;
-
             // A predicate filters which configurations apply.
             //   ApplyConfigurationsFromAssembly(asm, t => t == typeof(OtherConfig))
-            if (invocation.ArgumentList.Arguments.Count >= 2)
+            if (!TryEvaluatePredicate(predicateArgument, assemblyArgument,
+                compilationModel, scan, semanticModel, cancellationToken))
             {
-                var predicate = invocation.ArgumentList.Arguments[1].Expression;
-                if (!TryEvaluatePredicate(predicate, assemblyArgument,
-                    compilationModel, scan, semanticModel, cancellationToken))
+                // Unanalyzable predicate: assume everything in the assembly applies.
+                if (assemblyArgument != null)
                 {
-                    // Unanalyzable predicate: assume everything in the assembly applies.
                     AddAssemblyArgument(assemblyArgument, compilationModel, scan, semanticModel,
                         cancellationToken);
                     if (ResolveAssemblyArgument(assemblyArgument, compilationModel,
@@ -2283,15 +2355,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     }
                 }
             }
-            else
+        }
+        else
+        {
+            AddAssemblyArgument(assemblyArgument!, compilationModel, scan, semanticModel,
+                cancellationToken);
+            if (ResolveAssemblyArgument(assemblyArgument!, compilationModel,
+                    semanticModel, cancellationToken) is { } resolved)
             {
-                AddAssemblyArgument(assemblyArgument, compilationModel, scan, semanticModel,
-                    cancellationToken);
-                if (ResolveAssemblyArgument(assemblyArgument, compilationModel,
-                        semanticModel, cancellationToken) is { } resolved)
-                {
-                    callAssemblies.Add(resolved);
-                }
+                callAssemblies.Add(resolved);
             }
         }
 
@@ -2374,7 +2446,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
     private static bool TryEvaluatePredicate(
         ExpressionSyntax predicate,
-        ExpressionSyntax assemblyArgument,
+        ExpressionSyntax? assemblyArgument,
         CompilationModel compilationModel,
         ConfigurationScan scan,
         SemanticModel semanticModel,
@@ -2399,8 +2471,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 return false;
             // Predicate-selected types still go through assembly discovery: they must
             // belong to the scanned assembly and be instantiable.
-            var assembly = ResolveAssemblyArgument(assemblyArgument, compilationModel,
-                semanticModel, cancellationToken);
+            var assembly = assemblyArgument != null
+                ? ResolveAssemblyArgument(assemblyArgument, compilationModel,
+                    semanticModel, cancellationToken)
+                : compilationModel.Compilation.Assembly;
             foreach (var type in included)
             {
                 if (assembly != null &&
@@ -2426,8 +2500,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             // Exclusions are scoped to this invocation: another call may apply the
             // same assembly without them.
-            var assembly = ResolveAssemblyArgument(assemblyArgument, compilationModel,
-                semanticModel, cancellationToken);
+            var assembly = assemblyArgument != null
+                ? ResolveAssemblyArgument(assemblyArgument, compilationModel,
+                    semanticModel, cancellationToken)
+                : compilationModel.Compilation.Assembly;
             if (assembly == null)
                 return false;
 
@@ -3677,6 +3753,27 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         }
     }
 
+    private static PropertyContext? ToPropertyContext(LocalResolution resolution)
+    {
+        return resolution.Kind switch
+        {
+            LocalKind.Entity => new PropertyContext
+            {
+                EntityType = resolution.EntityType,
+                IsShared = resolution.IsShared
+            },
+            LocalKind.Owned => new PropertyContext
+            {
+                OwnedOwner = resolution.OwnedOwner,
+                OwnedNavigation = resolution.OwnedNavigation,
+                IsShared = resolution.IsShared
+            },
+            LocalKind.Property => resolution.Context,
+            LocalKind.Unknown => new PropertyContext(),
+            _ => null
+        };
+    }
+
     private static PropertyContext ResolvePropertyContext(
         InvocationExpressionSyntax propertyCall,
         BuilderLocals locals,
@@ -3697,10 +3794,41 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (root != null &&
             locals.SemanticModel.GetSymbolInfo(root, cancellationToken).Symbol is { } rootSymbol)
         {
-            if (rootSymbol is IParameterSymbol parameter &&
-                locals.ParameterEntities?.TryGetValue(parameter, out var parameterTarget) == true)
+            if (rootSymbol is IParameterSymbol parameter)
             {
-                return parameterTarget;
+                // A reassigned parameter (order = invoice) resolves through its
+                // reaching write before the original argument binding.
+                if (locals.FindReachingWrite(parameter, propertyCall.SpanStart) is
+                    { } parameterWrite)
+                {
+                    var writeRoot = ExtractRootIdentifier(parameterWrite);
+                    if (writeRoot != null &&
+                        locals.SemanticModel.GetSymbolInfo(writeRoot, cancellationToken)
+                            .Symbol is { } writeSymbol &&
+                        !SymbolEqualityComparer.Default.Equals(writeSymbol, parameter))
+                    {
+                        if (writeSymbol is IParameterSymbol writeParameter &&
+                            locals.ParameterEntities?.TryGetValue(writeParameter,
+                                out var writeTarget) == true)
+                        {
+                            return writeTarget;
+                        }
+
+                        var writeResolution = locals.ResolveLocal(writeSymbol,
+                            parameterWrite.SpanStart);
+                        var writeContext = ToPropertyContext(writeResolution);
+                        if (writeContext != null)
+                            return writeContext;
+                    }
+
+                    return new PropertyContext();
+                }
+
+                if (locals.ParameterEntities?.TryGetValue(parameter,
+                        out var parameterTarget) == true)
+                {
+                    return parameterTarget;
+                }
             }
 
             // A lambda parameter resolves to the context of the call that supplies
@@ -3715,26 +3843,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             }
 
             var resolution = locals.ResolveLocal(rootSymbol, propertyCall.SpanStart);
-            switch (resolution.Kind)
-            {
-                case LocalKind.Entity:
-                    return new PropertyContext
-                    {
-                        EntityType = resolution.EntityType,
-                        IsShared = resolution.IsShared
-                    };
-                case LocalKind.Owned:
-                    return new PropertyContext
-                    {
-                        OwnedOwner = resolution.OwnedOwner,
-                        OwnedNavigation = resolution.OwnedNavigation,
-                        IsShared = resolution.IsShared
-                    };
-                case LocalKind.Property:
-                    return resolution.Context;
-                case LocalKind.Unknown:
-                    return new PropertyContext();
-            }
+            var resolved = ToPropertyContext(resolution);
+            if (resolved != null)
+                return resolved;
         }
 
         // modelBuilder.Entity<T>().Property(...) chains name the entity directly.
