@@ -1221,10 +1221,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         {
             foreach (var attribute in current.GetAttributes())
             {
-                var attributeClass = attribute.AttributeClass;
-                if (attributeClass?.Name == "NotMappedAttribute" &&
-                    attributeClass.ContainingNamespace?.ToString() == "System.ComponentModel.DataAnnotations.Schema")
-                    return true;
+                // Walk the attribute's own base chain: a derived
+                // [MyNotMapped : NotMapped] attribute excludes the member too.
+                for (var attributeClass = attribute.AttributeClass;
+                     attributeClass != null;
+                     attributeClass = attributeClass.BaseType)
+                {
+                    if (attributeClass.Name == "NotMappedAttribute" &&
+                        attributeClass.ContainingNamespace?.ToString() == "System.ComponentModel.DataAnnotations.Schema")
+                        return true;
+                }
             }
 
             current = current switch

@@ -10205,4 +10205,151 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestCrime_BulkIterationThenIgnoreThenReintroduce()
+    {
+        // EF discards a property's metadata when it is ignored; the recreated
+        // Property() mapping carries no precision even though an earlier
+        // GetProperties() loop set it.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                    p.SetPrecision(18);
+            }
+            modelBuilder.Entity<Order>().Ignore(o => o.Price);
+            modelBuilder.Entity<Order>().Property(o => o.Price);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_RepeatedOwnsOneKeepsBulkWrite()
+    {
+        // A second OwnsOne on an existing navigation does not recreate the
+        // mapping: the model-wide write between the calls still applies.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total);
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                    p.SetPrecision(18);
+            }
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_NamedArgumentOwnsOne()
+    {
+        // OwnsOne(navigationName: ..., ownedType: ...) binds by parameter:
+        // the owned type's unconfigured decimals still warn.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(navigationName: ""Total"", ownedType: typeof(Money));
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_DerivedNotMappedAttribute()
+    {
+        // A custom attribute derived from NotMappedAttribute excludes the
+        // property from the model the same way.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+        }
+    }
+
+    public class TransientAttribute : System.ComponentModel.DataAnnotations.Schema.NotMappedAttribute {}
+
+    public class Order
+    {
+        public int Id { get; set; }
+        [Transient]
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_InvokedAnonymousMethodDelegate()
+    {
+        // Action configure = delegate { ... }; configure() runs the body at
+        // the invocation site, so the precision applies.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var price = modelBuilder.Entity<Order>().Property(o => o.Price);
+            Action configure = delegate { price.HasPrecision(18, 4); };
+            configure();
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }

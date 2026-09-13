@@ -420,10 +420,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         {
                             var navigationKey = owner.Type.ToDisplayString() + "|" + navigation;
                             scan.ExplicitOwnedNavigations.Add(navigationKey);
-                            // A re-registered navigation starts a new mapping
-                            // lifetime: overwrite any earlier position.
-                            scan.OwnedNavigationPositions[navigationKey] =
-                                scan.CurrentPosition;
+                            // A repeated OwnsOne on an existing navigation does
+                            // not recreate the mapping: keep the first position.
+                            // Ignore(nav) clears it, so a recreated mapping
+                            // starts a new lifetime.
+                            if (!scan.OwnedNavigationPositions.ContainsKey(navigationKey))
+                                scan.OwnedNavigationPositions[navigationKey] =
+                                    scan.CurrentPosition;
                         }
                     }
 
@@ -922,6 +925,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         SimpleLambdaExpressionSyntax simple => new[] { simple.Parameter },
                         ParenthesizedLambdaExpressionSyntax parenthesized =>
                             parenthesized.ParameterList.Parameters.ToArray(),
+                        AnonymousMethodExpressionSyntax anonymous =>
+                            anonymous.ParameterList?.Parameters.ToArray() ??
+                            System.Array.Empty<ParameterSyntax>(),
                         _ => System.Array.Empty<ParameterSyntax>()
                     };
                     var arguments = invocation.ArgumentList.Arguments;
@@ -1366,13 +1372,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         SymbolEqualityComparer.Default);
                     // Only the stored lambda's own parameters bind to this call's
                     // context; nested callback parameters (OwnsOne(b => ...))
-                    // resolve their own targets.
                     var ownParameters = storedLambda switch
                     {
                         SimpleLambdaExpressionSyntax simple =>
                             new[] { simple.Parameter },
                         ParenthesizedLambdaExpressionSyntax parenthesized =>
                             parenthesized.ParameterList.Parameters.ToArray(),
+                        AnonymousMethodExpressionSyntax anonymous =>
+                            anonymous.ParameterList?.Parameters.ToArray() ??
+                            System.Array.Empty<ParameterSyntax>(),
                         _ => System.Array.Empty<ParameterSyntax>()
                     };
                     foreach (var parameter in ownParameters)
@@ -1478,15 +1486,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         return null;
     }
 
-    private static LambdaExpressionSyntax? FindStoredLambda(
+    private static AnonymousFunctionExpressionSyntax? FindStoredLambda(
         ILocalSymbol local,
         BuilderLocals locals,
         int position,
         CancellationToken cancellationToken)
     {
-        // The lambda that runs is the one reaching the call site — a reassigned
-        // local (cb = b => {}) replaces the declaration initializer.
-        return locals.FindReachingWrite(local, position) as LambdaExpressionSyntax;
+        // The anonymous function that runs is the one reaching the call site —
+        // a reassigned local (cb = b => {}) replaces the declaration
+        // initializer, and delegate { } initializers bind the same way.
+        return locals.FindReachingWrite(local, position)
+            as AnonymousFunctionExpressionSyntax;
     }
 
     private static PropertyContext ResolveCallbackContext(
@@ -2513,8 +2523,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     /// <summary>
     /// An unfiltered GetProperties() iteration over one entity's metadata:
     /// a removal clears the facet on every decimal member (including inherited
-    /// ones shared with mapped derived entities); a set marks the entity's
-    /// decimals configured and restores facets earlier removals cleared.
+    /// ones shared with mapped derived entities); a set configures every
+    /// decimal member mapped at that point — a property ignored and
+    /// reintroduced later starts unconfigured, so per-member keys are the
+    /// only accurate record.
     /// </summary>
     private static void RecordEntityMetadataWrite(
         ConfigurationScan scan,
@@ -2576,17 +2588,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         }
         else
         {
-            foreach (var facet in facets)
-                scan.ConfiguredEntityFacets.Add(entityPrefix + facet);
-            scan.ConfiguredEntityDecimals.Add(target.Type);
-
-            // A bulk setter restores facets an earlier per-property
-            // removal cleared; the stale removal markers must go.
-            var restored = new HashSet<string>(
-                scan.RemovedFacets
-                    .Where(k => k.StartsWith(entityPrefix, StringComparison.Ordinal))
-                    .Select(k => k.Substring(0, k.LastIndexOf('|'))),
-                StringComparer.Ordinal);
+            // The iteration configures every decimal property mapped at this
+            // point — not the entity as a whole. A property ignored and
+            // reintroduced later (or added after the loop) starts with no
+            // configuration, so per-member keys are the only accurate record.
+            var memberContext = new PropertyContext
+                { EntityType = target.Type, IsShared = target.IsShared };
             var currentType = target.Type;
             while (currentType != null &&
                    currentType.SpecialType != SpecialType.System_Object)
@@ -2596,47 +2603,50 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     if (member.IsStatic || !IsDecimal(member.Type))
                         continue;
 
-                    restored.Add(GetPropertyKey(target.Type, member.Name));
-                    if (!SymbolEqualityComparer.Default.Equals(currentType, target.Type) &&
-                        IsTypeInModel(scan, currentType, scan.ModelEntities) &&
-                        !PathCrossesDetached(scan, target.Type, currentType))
-                        restored.Add(GetPropertyKey(currentType, member.Name));
-
-                    // EF shares the mapped property across the
-                    // hierarchy: restoring on Base clears Derived's
-                    // removal markers for the same member too.
-                    var memberDeclaredOn = member.ContainingType;
-                    if (memberDeclaredOn != null &&
-                        IsTypeInModel(scan, memberDeclaredOn, scan.ModelEntities))
+                    if (target.IsShared)
                     {
-                        foreach (var candidate in scan.ModelEntities)
+                        var sharedKey = GetPropertyKey(target.Type, member.Name);
+                        scan.ConfiguredProperties.Add(sharedKey);
+                        foreach (var facet in facets)
                         {
-                            if (SymbolEqualityComparer.Default.Equals(
-                                    candidate, target.Type) ||
-                                SymbolEqualityComparer.Default.Equals(
-                                    candidate, currentType) ||
-                                PathCrossesDetached(scan, candidate, memberDeclaredOn) ||
-                                !SymbolEqualityComparer.Default.Equals(
-                                    FindPropertyDeclaringType(candidate, member.Name),
-                                    memberDeclaredOn))
-                                continue;
-
-                            restored.Add(GetPropertyKey(candidate, member.Name));
+                            scan.ConfiguredFacets.Add(sharedKey + "|" + facet);
+                            scan.RemovedFacets.Remove(sharedKey + "|" + facet);
+                            scan.FacetWritePositions[sharedKey + "|" + facet] =
+                                scan.CurrentPosition;
                         }
+
+                        continue;
+                    }
+
+                    RecordConfiguration(scan, memberContext, member.Name,
+                        configured: true, facets);
+
+                    // EF shares the mapped property across the hierarchy:
+                    // configuring it through Base's metadata covers the same
+                    // column on every mapped derived entity.
+                    var memberDeclaredOn = member.ContainingType;
+                    if (memberDeclaredOn == null ||
+                        !IsTypeInModel(scan, memberDeclaredOn, scan.ModelEntities))
+                        continue;
+
+                    foreach (var candidate in scan.ModelEntities)
+                    {
+                        if (SymbolEqualityComparer.Default.Equals(
+                                candidate, target.Type) ||
+                            PathCrossesDetached(scan, candidate, memberDeclaredOn) ||
+                            !SymbolEqualityComparer.Default.Equals(
+                                FindPropertyDeclaringType(candidate, member.Name),
+                                memberDeclaredOn))
+                            continue;
+
+                        var candidateContext = new PropertyContext
+                            { EntityType = candidate };
+                        RecordConfiguration(scan, candidateContext, member.Name,
+                            configured: true, facets);
                     }
                 }
 
                 currentType = currentType.BaseType;
-
-            }
-
-            foreach (var key in restored)
-            {
-                foreach (var facet in facets)
-                {
-                    scan.RemovedFacets.Remove(key + "|" + facet);
-                    scan.FacetWritePositions[key + "|" + facet] = scan.CurrentPosition;
-                }
             }
         }
     }
@@ -3697,8 +3707,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
 
     /// <summary>
-    /// The navigation name of an OwnsOne/OwnsMany call: the last argument that is
-    /// not the configuration callback.
+    /// The navigation name of an OwnsOne/OwnsMany call. Named arguments bind by
+    /// parameter (OwnsOne(navigationName: "Total", ownedType: typeof(Money))),
+    /// so a resolved method symbol wins over source order; otherwise the last
+    /// non-callback argument is the navigation.
     /// </summary>
     private static string? ExtractNavigationName(
         InvocationExpressionSyntax ownsCall,
@@ -3709,6 +3721,27 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (arguments.Count == 0)
             return null;
 
+        if (semanticModel.GetSymbolInfo(ownsCall, cancellationToken).Symbol
+                is IMethodSymbol ownsMethod)
+        {
+            for (var i = 0; i < arguments.Count && i < ownsMethod.Parameters.Length; i++)
+            {
+                var parameter = ownsMethod.Parameters[i];
+                if (parameter.Name is not ("navigationName" or "navigationExpression"
+                        or "navigation"))
+                    continue;
+
+                var bound = arguments[i].NameColon is not { } nameColon ||
+                    nameColon.Name.Identifier.Text == parameter.Name
+                    ? arguments[i].Expression
+                    : arguments.FirstOrDefault(a =>
+                        a.NameColon?.Name.Identifier.Text == parameter.Name)?.Expression;
+                if (bound != null)
+                    return ExtractNavigationNameExpression(bound, semanticModel,
+                        cancellationToken);
+            }
+        }
+
         var navigation = arguments[arguments.Count - 1].Expression;
         if (arguments.Count >= 2 &&
             semanticModel.GetTypeInfo(navigation, cancellationToken).ConvertedType
@@ -3717,6 +3750,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             navigation = arguments[arguments.Count - 2].Expression;
         }
 
+        return ExtractNavigationNameExpression(navigation, semanticModel,
+            cancellationToken);
+    }
+
+    private static string? ExtractNavigationNameExpression(
+        ExpressionSyntax navigation,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
         if (navigation is LiteralExpressionSyntax literal)
             return literal.Token.ValueText;
 
@@ -3985,7 +4027,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             foreach (var declarator in _scope.DescendantNodes().OfType<VariableDeclaratorSyntax>())
             {
-                if (declarator.Initializer?.Value is LambdaExpressionSyntax lambda &&
+                if (declarator.Initializer?.Value is AnonymousFunctionExpressionSyntax lambda &&
                     SemanticModel.GetDeclaredSymbol(declarator, cancellationToken) is { } local &&
                     referencedLocals.Contains(local))
                 {
@@ -5460,7 +5502,29 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 locals.SemanticModel, cancellationToken);
         }
 
-        // OwnsOne(typeof(Money), "Total"): the owned type is the first argument.
+        // OwnsOne(typeof(Money), "Total"): the owned type binds to the
+        // ownedType parameter — named arguments may reorder it.
+        if (locals.SemanticModel.GetSymbolInfo(ownsCall, cancellationToken).Symbol
+                is IMethodSymbol ownsMethod)
+        {
+            var ownsArguments = ownsCall.ArgumentList.Arguments;
+            for (var i = 0; i < ownsArguments.Count && i < ownsMethod.Parameters.Length; i++)
+            {
+                if (ownsMethod.Parameters[i].Name != "ownedType")
+                    continue;
+
+                var bound = ownsArguments[i].NameColon is not { } nameColon ||
+                    nameColon.Name.Identifier.Text == "ownedType"
+                    ? ownsArguments[i].Expression
+                    : ownsArguments.FirstOrDefault(a =>
+                        a.NameColon?.Name.Identifier.Text == "ownedType")?.Expression;
+                if (bound is TypeOfExpressionSyntax boundTypeOf)
+                    return ResolveTypeSyntax(boundTypeOf.Type, locals.CompilationModel,
+                        locals.SemanticModel, cancellationToken);
+            }
+        }
+
+        // Unresolved overload: the first typeof argument is the owned type.
         if (ownsCall.ArgumentList.Arguments.Count >= 1 &&
             ownsCall.ArgumentList.Arguments[0].Expression is TypeOfExpressionSyntax typeOf)
         {
