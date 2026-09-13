@@ -908,8 +908,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             "IsUnicode" or "IsFixedLength" or "IsRequired" or
             "HasSentinel" or "HasValueGenerator" or "ValueGeneratedOnAdd" or
             "ValueGeneratedNever" or "ValueGeneratedOnUpdate" or
-            "HasField" or "HasAnnotation" or "HasComputedColumnSql" or
-            "IsRowVersion" or "IsConcurrencyToken";
+            "HasField" or "HasComputedColumnSql" or
+            "IsRowVersion" or "IsConcurrencyToken" or
+            // Provider extensions that configure storage facets, not precision.
+            "IsSparse";
     }
 
     /// <summary>
@@ -1789,9 +1791,22 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             if (facet == null)
                 return;
 
-            // HasAnnotation("Precision", null) removes the annotation.
-            var valueArgument = invocation.ArgumentList.Arguments.Count >= 2
-                ? invocation.ArgumentList.Arguments[1].Expression
+            // HasAnnotation("Precision", null) removes the annotation; named
+            // arguments may reorder the value away from position one.
+            var annotationArguments = invocation.ArgumentList.Arguments;
+            ExpressionSyntax? valueArgument = null;
+            foreach (var candidate in annotationArguments)
+            {
+                if (candidate.NameColon?.Name.Identifier.Text == "value")
+                {
+                    valueArgument = candidate.Expression;
+                    break;
+                }
+            }
+
+            valueArgument ??= annotationArguments.Count >= 2 &&
+                annotationArguments[1].NameColon == null
+                ? annotationArguments[1].Expression
                 : null;
             if (valueArgument != null &&
                 locals.SemanticModel.GetConstantValue(valueArgument, cancellationToken) is
@@ -2301,6 +2316,53 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         return null;
     }
 
+    /// <summary>
+    /// The entity type a Where(e => e.ClrType == typeof(X)) or
+    /// Where(e => e.Name == "X") filter selects; null when the predicate is
+    /// not a simple entity-type comparison.
+    /// </summary>
+    private static INamedTypeSymbol? ExtractEntityTypeFilter(
+        InvocationExpressionSyntax whereCall,
+        CompilationModel compilationModel,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        if (whereCall.ArgumentList.Arguments.Count != 1 ||
+            whereCall.ArgumentList.Arguments[0].Expression is not LambdaExpressionSyntax lambda)
+            return null;
+
+        var body = lambda switch
+        {
+            SimpleLambdaExpressionSyntax simple => simple.Body,
+            ParenthesizedLambdaExpressionSyntax parenthesized => parenthesized.Body,
+            _ => null
+        };
+        if (body is not BinaryExpressionSyntax binary ||
+            !binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.EqualsExpression))
+            return null;
+
+        foreach (var (value, member) in new[] { (binary.Right, binary.Left), (binary.Left, binary.Right) })
+        {
+            // e.ClrType == typeof(Order)
+            if (value is TypeOfExpressionSyntax typeOf &&
+                member is MemberAccessExpressionSyntax { Name.Identifier.Text: "ClrType" })
+            {
+                return ResolveTypeSyntax(typeOf.Type, compilationModel, semanticModel,
+                    cancellationToken);
+            }
+
+            // e.Name == "Order" — EF's entity-name form binds the CLR type.
+            if (member is MemberAccessExpressionSyntax { Name.Identifier.Text: "Name" } &&
+                semanticModel.GetConstantValue(value, cancellationToken) is
+                    { HasValue: true, Value: string entityName })
+            {
+                return compilationModel.FindTypeByNameExact(entityName, cancellationToken);
+            }
+        }
+
+        return null;
+    }
+
     private static void RecordMetadataIteration(
         InvocationExpressionSyntax invocation,
         BuilderLocals locals,
@@ -2381,6 +2443,27 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         {
             target = ResolveEntityTypeArgument(entityCall, locals.CompilationModel,
                 locals.SemanticModel, cancellationToken, locals);
+        }
+        else if (ExtractRootIdentifier(entityWrite ?? write) is { } entityLoopRoot &&
+                 locals.SemanticModel.GetSymbolInfo(entityLoopRoot, cancellationToken).Symbol
+                     is ILocalSymbol entityLoopLocal &&
+                 locals.FindReachingWrite(entityLoopLocal, invocation.SpanStart) is
+                     { } entityLoopWrite &&
+                 FindCallInReceiverChain(entityLoopWrite, "GetEntityTypes") != null &&
+                 FindCallInReceiverChain(entityLoopWrite, "Where") is { } entityWhere)
+        {
+            // foreach (var e in model.Model.GetEntityTypes().Where(...)) — the
+            // entity filter scopes the write to the matching entity.
+            var filteredEntity = ExtractEntityTypeFilter(entityWhere,
+                locals.CompilationModel, locals.SemanticModel, cancellationToken);
+            if (filteredEntity == null)
+            {
+                // An entity filter we cannot parse selects a subset: applying
+                // the write model-wide would touch unrelated entities.
+                return;
+            }
+
+            target = new EntityTarget(filteredEntity);
         }
         else
         {
@@ -4235,6 +4318,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         useAccess.Name.Identifier.Text is "Entity" or "OwnsOne" or "OwnsMany")
                         continue;
 
+                    // A directly invoked delegate (configure()) runs at the
+                    // invocation site — FollowHelperCall scans it there with
+                    // the arguments bound; scanning at declaration too would
+                    // see pre-invocation local state.
+                    if (IsDirectlyInvoked(local))
+                        continue;
+
                     _executedLambdas.Add(lambda);
                 }
             }
@@ -4271,6 +4361,27 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 }
             }
         }
+
+        /// <summary>
+        /// Whether the delegate local is invoked directly (configure()) — its
+        /// body runs at the call site, not at declaration.
+        /// </summary>
+        private bool IsDirectlyInvoked(ISymbol heldLocal)
+        {
+            foreach (var identifier in _scope.DescendantNodes().OfType<IdentifierNameSyntax>())
+            {
+                if (identifier.Parent is not InvocationExpressionSyntax)
+                    continue;
+
+                if (SymbolEqualityComparer.Default.Equals(
+                        SemanticModel.GetSymbolInfo(identifier, CancellationToken).Symbol,
+                        heldLocal))
+                    return true;
+            }
+
+            return false;
+        }
+
 
         /// <summary>
         /// Whether the node sits in a body that runs during model building. Every
@@ -4598,6 +4709,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             foreach (var syntaxRef in factory.DeclaringSyntaxReferences)
             {
                 var declaration = syntaxRef.GetSyntax(CancellationToken);
+                // A factory declared in a referenced compilation has a syntax
+                // tree this compilation cannot bind.
+                if (!_compilationModel.Compilation.SyntaxTrees.Contains(
+                        declaration.SyntaxTree))
+                    continue;
+
                 var calleeModel = declaration.SyntaxTree == SemanticModel.SyntaxTree
                     ? SemanticModel
                     : _compilationModel.Compilation.GetSemanticModel(declaration.SyntaxTree);
@@ -4684,12 +4801,26 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             var symbol = evaluator.SemanticModel.GetSymbolInfo(root, evaluator.CancellationToken)
                 .Symbol;
-            // Resolve the argument against the state BEFORE its own position:
-            // in modelBuilder = Identity(modelBuilder) the enclosing assignment
-            // is recorded at the RHS start, so resolving at argument.SpanStart
-            // sees the assignment as already-reaching and re-enters the same
-            // factory forever.
-            return evaluator.IsRooted(symbol, argument.SpanStart - 1, modelBuilderOnly,
+            // Resolve the argument against the state BEFORE the enclosing
+            // assignment: in modelBuilder = Identity(modelBuilder) the
+            // assignment is recorded at the RHS start, so resolving at the
+            // argument's own position sees the assignment being evaluated as
+            // already-reaching and re-enters the same factory forever.
+            var position = argument.SpanStart - 1;
+            foreach (var ancestor in argument.Ancestors())
+            {
+                if (ancestor is AssignmentExpressionSyntax enclosing &&
+                    enclosing.Right.Span.Contains(argument.Span))
+                {
+                    position = enclosing.Right.SpanStart;
+                    break;
+                }
+
+                if (ancestor is StatementSyntax or MemberDeclarationSyntax)
+                    break;
+            }
+
+            return evaluator.IsRooted(symbol, position, modelBuilderOnly,
                 visiting, root);
         }
 

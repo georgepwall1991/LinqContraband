@@ -107,6 +107,11 @@ namespace Microsoft.EntityFrameworkCore
         public static PropertyBuilder HasColumnName(this PropertyBuilder builder, string name) => builder;
         public static PropertyBuilder HasColumnOrder(this PropertyBuilder builder, int order) => builder;
     }
+
+    public static class SqlServerPropertyBuilderExtensions
+    {
+        public static PropertyBuilder IsSparse(this PropertyBuilder builder, bool sparse = true) => builder;
+    }
 }
 
 namespace Microsoft.EntityFrameworkCore.Metadata
@@ -119,6 +124,8 @@ namespace Microsoft.EntityFrameworkCore.Metadata
     }
     public interface IMutableEntityType
     {
+        string Name { get; }
+        Type ClrType { get; }
         System.Collections.Generic.IEnumerable<IMutableProperty> GetProperties();
         IMutableProperty Property(string name);
         IMutableProperty FindProperty(string name);
@@ -187,7 +194,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
         public PropertyBuilder HasMaxLength(int maxLength) => this;
         public PropertyBuilder IsRequired() => this;
         public PropertyBuilder HasDefaultValue(object value) => this;
-        public PropertyBuilder HasAnnotation(string name, object value) => this;
+        public PropertyBuilder HasAnnotation(string annotation, object value) => this;
         public Microsoft.EntityFrameworkCore.Metadata.IMutableProperty Metadata => null;
     }
 }
@@ -10817,6 +10824,184 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
             public int Id { get; set; }
             public decimal {|LC049:Price|} { get; set; }
         }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_FilteredEntityLoopRemoval()
+    {
+        // The entity filter scopes the removal to Order: SetPrecision(null)
+        // inside the filtered loop strips only Order's precision, so Order
+        // warns while Other keeps its own configuration.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Other> Others { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Other>().Property(o => o.Amount).HasPrecision(18, 4);
+            foreach (var e in modelBuilder.Model.GetEntityTypes().Where(e => e.ClrType == typeof(Order)))
+            {
+                foreach (var p in e.GetProperties())
+                    p.SetPrecision(null);
+            }
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Other
+    {
+        public int Id { get; set; }
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_FilteredEntityLoopSet()
+    {
+        // SetPrecision inside the filtered loop configures only Order; Other
+        // is configured separately, so nothing warns.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Other> Others { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Other>().Property(o => o.Amount).HasPrecision(18, 4);
+            foreach (var e in modelBuilder.Model.GetEntityTypes().Where(e => e.ClrType == typeof(Order)))
+            {
+                foreach (var p in e.GetProperties())
+                    p.SetPrecision(18);
+            }
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Other
+    {
+        public int Id { get; set; }
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_SelfAssignmentFactory()
+    {
+        // modelBuilder = Identity(modelBuilder) resolves the argument against
+        // the state before the assignment; configuration after it still counts.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        private static ModelBuilder Identity(ModelBuilder builder) => builder;
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder = Identity(modelBuilder);
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_SparseOnlyConfiguration()
+    {
+        // IsSparse is a storage facet, not precision: the property still maps
+        // with the implicit decimal(18,2).
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).IsSparse();
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_NamedArgumentAnnotationRemoval()
+    {
+        // HasAnnotation(value: null, annotation: ""Precision"") removes the
+        // precision annotation; the reordered named arguments must still bind.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price)
+                .HasAnnotation(value: null, annotation: ""Precision"");
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        [Precision(18)]
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_InvokedDelegateUsesCallSiteState()
+    {
+        // The stored delegate runs at its invocation site: by then p holds the
+        // Tax builder, so only Tax is configured and Price still warns.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var p = modelBuilder.Entity<Order>().Property(o => o.Price);
+            Action configure = () => p.HasPrecision(18, 4);
+            p = modelBuilder.Entity<Order>().Property(o => o.Tax);
+            configure();
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+        public decimal Tax { get; set; }
     }
 }";
 
