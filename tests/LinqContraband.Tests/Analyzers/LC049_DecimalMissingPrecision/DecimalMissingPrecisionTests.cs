@@ -9810,4 +9810,149 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestInnocent_FactoryLocalKeepsEntity()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Invoice> Invoices { get; set; }
+
+        private static EntityTypeBuilder<Order> GetOrder(ModelBuilder b) => b.Entity<Order>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var order = GetOrder(modelBuilder);
+            order.Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_QualifiedFactoryKeepsEntity()
+    {
+        var test = Usings + Mocks + @"
+        public DbSet<Invoice> Invoices { get; set; }
+
+        private EntityTypeBuilder<Order> GetOrder(ModelBuilder b) => b.Entity<Order>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            this.GetOrder(modelBuilder).Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_OwnedMetadataIterationHonorsWhereFilter()
+    {
+        var test = Usings + Mocks + @"
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total, owned =>
+            {
+                foreach (var p in owned.OwnedEntityType.GetProperties().Where(p => p.Name == ""Net""))
+                    p.SetPrecision(18);
+            });
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal Net { get; set; }
+        public decimal {|LC049:Tax|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_StringLocalPropertyName()
+    {
+        var test = Usings + Mocks + @"
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var name = nameof(Order.Price);
+            modelBuilder.Entity<Order>().Property(name).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_OwnedMetadataIterationCoversInherited()
+    {
+        var test = Usings + Mocks + @"
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total, owned =>
+            {
+                foreach (var p in owned.OwnedEntityType.GetProperties())
+                    p.SetPrecision(18);
+            });
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class BaseMoney
+    {
+        public decimal Amount { get; set; }
+    }
+
+    public class Money : BaseMoney
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }

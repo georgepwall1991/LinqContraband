@@ -1709,14 +1709,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return;
         }
 
-        if (!locals.IsBuilderRooted(invocation))
+        // Static calls (RelationalPropertyBuilderExtensions.HasColumnType(
+        //     b.Entity<Order>().Property(x => x.Price), "decimal(18,4)") or a
+        // using-static bare call) carry the builder in an argument, not the
+        // receiver chain. A static method's receiver is never a builder, so
+        // this path runs regardless of receiver rootedness.
+        var isStaticCall = invocation.ArgumentList.Arguments.Count > 0 &&
+            locals.SemanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol
+                is IMethodSymbol { IsStatic: true };
+        if (!locals.IsBuilderRooted(invocation) || isStaticCall)
         {
-            // Static calls (RelationalPropertyBuilderExtensions.HasColumnType(
-            //     b.Entity<Order>().Property(x => x.Price), "decimal(18,4)") or a
-            // using-static bare call) carry the builder in the first argument,
-            // not the receiver chain. The argument may be an inline Property call
-            // or a property-builder local.
-            if (invocation.ArgumentList.Arguments.Count == 0 ||
+            if (!isStaticCall ||
                 locals.SemanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol
                     is not IMethodSymbol { IsStatic: true } staticMethod)
             {
@@ -2218,6 +2221,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         var entityCall = FindCallInReceiverChain(entityWrite ?? write, "Entity") ??
                          FindCallInReceiverChain(entityWrite ?? write, "FindEntityType");
         EntityTarget target;
+        PropertyContext? ownedIteration = null;
         if (entityCall != null)
         {
             target = ResolveEntityTypeArgument(entityCall, locals.CompilationModel,
@@ -2232,7 +2236,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var rootSymbol = iterationRoot == null
                 ? null
                 : locals.SemanticModel.GetSymbolInfo(iterationRoot, cancellationToken).Symbol;
-            PropertyContext? ownedIteration = null;
             if (rootSymbol is IParameterSymbol iterationParameter &&
                 locals.ParameterEntities?.TryGetValue(iterationParameter,
                     out var iterationTarget) == true)
@@ -2274,22 +2277,69 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             {
                 target = new EntityTarget(null);
             }
+        }
 
-            if (ownedIteration is { } ownedContext)
+        // A Where(p => p.Name == "Price") filter narrows to the named property;
+        // an if (p.Name == "Tax") guard inside the loop filters the same way.
+        // Both apply to entity and owned iterations alike.
+        var whereCall = FindCallInReceiverChain(write, "Where");
+        var filtered = whereCall != null
+            ? ExtractNameFilter(whereCall, locals.SemanticModel, cancellationToken)
+            : null;
+        var unparseableWhere = whereCall != null && filtered == null;
+        if (TryGetLoopGuardName(invocation, locals, cancellationToken,
+                out var guardName, out var guardUnparseable))
+        {
+            if (guardUnparseable)
             {
-                // owned.OwnedEntityType.GetProperties() inside OwnsOne scopes to
-                // that usage's owned members — not the whole model.
-                var ownedType = ownedContext.OwnedOwner != null &&
-                                ownedContext.OwnedNavigation != null
-                    ? FindProperty(ownedContext.OwnedOwner, ownedContext.OwnedNavigation)
-                        ?.Type as INamedTypeSymbol
-                    : null;
-                if (ownedType != null)
+                if (removesConfiguration)
+                    return;
+            }
+            else if (filtered != null && filtered != guardName)
+            {
+                // Disjoint filters: nothing is affected.
+                return;
+            }
+            else
+            {
+                filtered = guardName;
+            }
+        }
+
+        if (ownedIteration is { } ownedContext)
+        {
+            // owned.OwnedEntityType.GetProperties() inside OwnsOne scopes to
+            // that usage's owned members — not the whole model.
+            var ownedType = ownedContext.OwnedOwner != null &&
+                            ownedContext.OwnedNavigation != null
+                ? FindProperty(ownedContext.OwnedOwner, ownedContext.OwnedNavigation)
+                    ?.Type as INamedTypeSymbol
+                : null;
+            ownedType = ownedType == null ? null : ResolveOwnedElementType(ownedType);
+            if (ownedType != null)
+            {
+                if (filtered != null)
                 {
-                    ownedType = ResolveOwnedElementType(ownedType);
-                    if (ownedType != null)
+                    if (removesConfiguration)
+                        RecordConfigurationRemoval(scan, ownedContext, filtered, facets);
+                    else
+                        RecordConfiguration(scan, ownedContext, filtered,
+                            configured: true, facets);
+                }
+                else if (unparseableWhere && removesConfiguration)
+                {
+                    // An unparseable Where selects a subset: removing facets for
+                    // every member would erase unrelated configuration.
+                }
+                else
+                {
+                    // GetMembers() excludes inherited members; walk the base
+                    // chain so owned types inheriting decimals are covered.
+                    var currentOwned = ownedType;
+                    while (currentOwned != null &&
+                           currentOwned.SpecialType != SpecialType.System_Object)
                     {
-                        foreach (var member in ownedType.GetMembers()
+                        foreach (var member in currentOwned.GetMembers()
                                      .OfType<IPropertySymbol>())
                         {
                             if (member.IsStatic || !IsDecimal(member.Type))
@@ -2301,44 +2351,21 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                                 RecordConfiguration(scan, ownedContext, member.Name,
                                     configured: true, facets);
                         }
+
+                        currentOwned = currentOwned.BaseType;
                     }
                 }
-                else if (!removesConfiguration)
-                {
-                    scan.GlobalDecimalOpaque = true;
-                }
-
-                return;
             }
+            else if (!removesConfiguration)
+            {
+                scan.GlobalDecimalOpaque = true;
+            }
+
+            return;
         }
+
         if (target.Type != null)
         {
-
-            // A Where(p => p.Name == "Price") filter narrows to the named property.
-            var whereCall = FindCallInReceiverChain(write, "Where");
-            var filtered = whereCall != null
-                ? ExtractNameFilter(whereCall, locals.SemanticModel, cancellationToken)
-                : null;
-            // An if (p.Name == "Tax") guard inside the loop filters the same
-            // way; an unparseable guard conservatively blocks removals.
-            if (TryGetLoopGuardName(invocation, locals, cancellationToken,
-                    out var guardName, out var guardUnparseable))
-            {
-                if (guardUnparseable)
-                {
-                    if (removesConfiguration)
-                        return;
-                }
-                else if (filtered != null && filtered != guardName)
-                {
-                    // Disjoint filters: nothing is affected.
-                    return;
-                }
-                else
-                {
-                    filtered = guardName;
-                }
-            }
             if (filtered != null)
             {
                 var filteredContext = new PropertyContext
@@ -2348,13 +2375,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 else
                     RecordConfiguration(scan, filteredContext, filtered, configured: true, facets);
             }
-            else if (whereCall != null && removesConfiguration)
+            else if (unparseableWhere && removesConfiguration)
             {
                 // A Where filter we cannot parse (p.Name == "Tax" || ...) selects
                 // a subset: removing facets globally would erase unrelated
                 // configuration. Record nothing.
             }
-            else if (target.Type != null)
+            else
             {
                 var entityPrefix = target.Type.ToDisplayString() + "|";
                 if (removesConfiguration)
@@ -3564,15 +3591,21 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         }
 
         // A stored selector (Expression<Func<Order, decimal>> price = o => o.Price;
-        // Property(price)) resolves through the local's reaching write.
+        // Property(price)) or a string local (var name = nameof(Order.Price);
+        // Property(name)) resolves through the local's reaching write.
         if (locals != null &&
             argument is IdentifierNameSyntax selectorIdentifier &&
             semanticModel.GetSymbolInfo(selectorIdentifier, cancellationToken).Symbol
                 is ILocalSymbol selectorLocal &&
-            locals.FindReachingWrite(selectorLocal, propertyCall.SpanStart)
-                is LambdaExpressionSyntax storedSelector)
+            locals.FindReachingWrite(selectorLocal, propertyCall.SpanStart) is { } storedWrite)
         {
-            var storedBody = storedSelector switch
+            // var name = nameof(Order.Price) — a non-const local still carries a
+            // compile-time string.
+            var storedConstant = semanticModel.GetConstantValue(storedWrite, cancellationToken);
+            if (storedConstant.HasValue && storedConstant.Value is string storedName)
+                return storedName;
+
+            var storedBody = storedWrite switch
             {
                 SimpleLambdaExpressionSyntax simple => simple.Body,
                 ParenthesizedLambdaExpressionSyntax parenthesized => parenthesized.Body,
@@ -4199,6 +4232,20 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     // carries the provenance of its return expression.
                     return IsFactoryReturnRooted(factory, rootNode,
                         modelBuilderOnly, visiting);
+                case INamedTypeSymbol:
+                    // Builders.GetOrder(b): the walk reached the qualifier type —
+                    // the invocation's member name is the factory method.
+                    if (rootNode?.Parent is MemberAccessExpressionSyntax
+                        { Parent: InvocationExpressionSyntax } qualifiedAccess &&
+                        SemanticModel.GetSymbolInfo(qualifiedAccess.Name, CancellationToken)
+                            .Symbol is IMethodSymbol qualifiedFactory &&
+                        visiting.Add(qualifiedFactory))
+                    {
+                        return IsFactoryReturnRooted(qualifiedFactory, qualifiedAccess.Name,
+                            modelBuilderOnly, visiting);
+                    }
+
+                    return false;
                 default:
                     return false;
             }
@@ -4226,8 +4273,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             }
 
             // The call site supplies the factory's arguments; without it the
-            // parameters cannot be bound.
-            if (rootNode?.Parent is not InvocationExpressionSyntax callSite)
+            // parameters cannot be bound. Qualified calls (this.GetOrder(b),
+            // Builders.GetOrder(b)) reach here with the member NAME as the root.
+            var callSite = rootNode?.Parent as InvocationExpressionSyntax ??
+                (rootNode?.Parent as MemberAccessExpressionSyntax)?.Parent
+                    as InvocationExpressionSyntax;
+            if (callSite == null)
                 return false;
 
             var parameters = factory.Parameters;
@@ -4662,6 +4713,37 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 };
             }
 
+            // var order = GetOrder(b) — a factory returning an entity builder
+            // carries the returned builder's target.
+            if (ExtractRootIdentifier(initializer) is { } factoryRoot &&
+                SemanticModel.GetSymbolInfo(factoryRoot, CancellationToken).Symbol
+                    is IMethodSymbol localFactory &&
+                ResolveFactoryReturnContext(localFactory, initializer, this,
+                    CancellationToken) is { } factoryContext)
+            {
+                if (factoryContext.IsOwned)
+                {
+                    return new LocalResolution
+                    {
+                        Kind = LocalKind.Owned,
+                        OwnedOwner = factoryContext.OwnedOwner,
+                        OwnedNavigation = factoryContext.OwnedNavigation,
+                        IsShared = factoryContext.IsShared
+                    };
+                }
+
+                if (factoryContext.EntityType != null)
+                {
+                    return new LocalResolution
+                    {
+                        Kind = LocalKind.Entity,
+                        EntityType = factoryContext.EntityType,
+                        IsShared = factoryContext.IsShared
+                    };
+                }
+            }
+
+
             var entityCall = FindCallInReceiverChain(initializer, "Entity");
             if (entityCall != null)
             {
@@ -4817,6 +4899,19 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     cancellationToken) is { } factoryContext)
             {
                 return factoryContext;
+            }
+
+            // Builders.GetOrder(b).Property(...): the walk reached the qualifier
+            // type — the invocation's member name is the factory method.
+            if (rootSymbol is INamedTypeSymbol &&
+                root.Parent is MemberAccessExpressionSyntax
+                { Parent: InvocationExpressionSyntax } qualifiedAccess &&
+                locals.SemanticModel.GetSymbolInfo(qualifiedAccess.Name, cancellationToken)
+                    .Symbol is IMethodSymbol qualifiedFactory &&
+                ResolveFactoryReturnContext(qualifiedFactory, propertyCall, locals,
+                    cancellationToken) is { } qualifiedContext)
+            {
+                return qualifiedContext;
             }
 
             var resolution = locals.ResolveLocal(rootSymbol, propertyCall.SpanStart);
@@ -5424,6 +5519,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             switch (current)
             {
                 case MemberAccessExpressionSyntax memberAccess:
+                    // this.GetOrder(b) / base.GetOrder(b): the qualifier is a
+                    // fixed receiver — the member name is the root.
+                    if (memberAccess.Expression is ThisExpressionSyntax or
+                        BaseExpressionSyntax)
+                        return memberAccess.Name;
+
                     current = memberAccess.Expression;
                     continue;
                 case MemberBindingExpressionSyntax memberBinding:
