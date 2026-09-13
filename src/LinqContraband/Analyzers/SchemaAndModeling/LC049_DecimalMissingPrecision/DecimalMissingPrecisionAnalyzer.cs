@@ -182,6 +182,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     var ownedType = ResolveOwnedElementType(propertyType);
                     if (ownedType == null || !IsOwnedType(ownedType, scan.OwnedEntities)) continue;
 
+                    // IgnoreAny<Money>() removes the type from convention
+                    // discovery; an explicit OwnsOne/OwnsMany still maps it.
+                    if (!explicitlyMappedNavigation &&
+                        scan.IgnoredConventionTypes.Contains(ownedType))
+                        continue;
+
                     // An explicit scalar mapping (HasConversion/HasColumnType on
                     // the navigation property) maps the value directly — EF
                     // creates no owned entity or per-member columns for it.

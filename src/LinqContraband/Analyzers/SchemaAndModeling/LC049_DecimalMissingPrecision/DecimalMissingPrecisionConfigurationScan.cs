@@ -1007,6 +1007,31 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
                 // A property or entity builder passed to an unreadable helper
                 // may be configured inside it — conservatively mark the target.
+                // The reduced receiver of an extension method is an implicit
+                // first argument: ConfigurePrices(entityBuilder) escapes the
+                // same way.
+                if ((method == null || method.IsExtensionMethod) &&
+                    invocation.Expression is MemberAccessExpressionSyntax
+                        extensionAccess &&
+                    IsEfBuilderTypeExpression(extensionAccess.Expression, locals,
+                        cancellationToken) &&
+                    locals.IsBuilderRootedExpression(extensionAccess.Expression))
+                {
+                    if (TryResolvePropertyBuilderTarget(extensionAccess.Expression,
+                            locals, cancellationToken, out var receiverContext,
+                            out var receiverName) &&
+                        receiverName != null)
+                    {
+                        RecordConfiguration(scan, receiverContext, receiverName,
+                            configured: true);
+                    }
+                    else if (GetEntityTypeOfBuilder(extensionAccess.Expression,
+                                 locals, cancellationToken) is { } receiverEntity)
+                    {
+                        scan.ConfiguredEntityDecimals.Add(receiverEntity);
+                    }
+                }
+
                 foreach (var argument in invocation.ArgumentList.Arguments)
                 {
                     if (!locals.IsBuilderRootedExpression(argument.Expression))
@@ -1303,10 +1328,25 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 continue;
             }
 
+            // An unreadable callback — a field/property holding a delegate, a
+            // method group from a referenced assembly — may configure the
+            // entity. Mark it opaquely configured rather than warn.
             if (semanticModel.GetSymbolInfo(expression, cancellationToken).Symbol
                     is not IMethodSymbol callback ||
                 callback.DeclaringSyntaxReferences.Length == 0)
             {
+                var converted = semanticModel.GetTypeInfo(expression, cancellationToken)
+                    .ConvertedType;
+                if (converted?.TypeKind == TypeKind.Delegate ||
+                    semanticModel.GetSymbolInfo(expression, cancellationToken).Symbol
+                        is IMethodSymbol)
+                {
+                    if (context.EntityType != null)
+                        scan.ConfiguredEntityDecimals.Add(context.EntityType);
+                    else
+                        scan.GlobalDecimalOpaque = true;
+                }
+
                 continue;
             }
 
@@ -1958,6 +1998,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         // Multiple nested guards conjunctively filter; only a single simple
         // comparison is understood.
         if (guards.Count != 1)
+        {
+            unparseable = true;
+            return true;
+        }
+
+        // An invocation in the guard's else branch targets the complement —
+        // everything except the named property — which cannot be represented.
+        if (guards[0].Else is { } elseClause &&
+            elseClause.Statement.Contains(invocation))
         {
             unparseable = true;
             return true;
@@ -2689,8 +2738,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (invocation.ArgumentList.Arguments.Count >= 1)
         {
             var argument = invocation.ArgumentList.Arguments[0].Expression;
-            var argumentType = ResolveConfigurationArgumentType(argument, invocation, locals,
-                semanticModel, cancellationToken);
+            var argumentType = SubstituteTypeParameters(
+                ResolveConfigurationArgumentType(argument, invocation, locals,
+                    semanticModel, cancellationToken), locals);
             if (argumentType == null || argumentType.TypeKind == TypeKind.Interface)
             {
                 // An interface-typed argument hides the concrete configuration,
@@ -2730,19 +2780,18 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 applyGeneric.TypeArgumentList.Arguments.Count == 1)
             {
                 entityFilter = ResolveTypeSyntax(applyGeneric.TypeArgumentList.Arguments[0],
-                    compilationModel, semanticModel, cancellationToken);
+                    compilationModel, semanticModel, cancellationToken, locals);
             }
             else if (semanticModel.GetSymbolInfo(invocation, cancellationToken).Symbol
                      is IMethodSymbol { IsGenericMethod: true } resolvedApply &&
-                     resolvedApply.TypeArguments.Length == 1 &&
-                     resolvedApply.TypeArguments[0] is INamedTypeSymbol inferredEntity)
+                     resolvedApply.TypeArguments.Length == 1)
             {
                 // ApplyConfiguration(config) with the generic overload inferred:
                 // the resolved method's type argument selects the entity interface
                 // even when no generic argument is written in source.
-                entityFilter = inferredEntity;
+                entityFilter = SubstituteTypeParameters(
+                    resolvedApply.TypeArguments[0], locals);
             }
-
             scan.AppliedConfigTypes.Add((argumentType, entityFilter));
             // EF runs Configure at the call site: a later Property() call remaps
             // properties the configuration ignored. Scan inline so ordering holds.
@@ -2755,8 +2804,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             memberAccess.Name is GenericNameSyntax generic &&
             generic.TypeArgumentList.Arguments.Count == 1)
         {
-            var configType = ResolveTypeSyntax(generic.TypeArgumentList.Arguments[0], compilationModel,
-                semanticModel, cancellationToken);
+            var configType = SubstituteTypeParameters(
+                ResolveTypeSyntax(generic.TypeArgumentList.Arguments[0], compilationModel,
+                    semanticModel, cancellationToken, locals), locals);
             if (configType != null)
             {
                 scan.AppliedConfigTypes.Add((configType, null));
@@ -4864,6 +4914,53 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         return compilationModel?.FindTypeByName(typeSyntax.ToString(), cancellationToken);
     }
+
+    /// <summary>
+    /// Substitutes a helper's type parameters inside a resolved type:
+    /// PriceConfiguration&lt;T&gt; scanned through Configure&lt;Order&gt;(b) binds
+    /// as PriceConfiguration&lt;Order&gt;. Bare type parameters resolve via
+    /// <see cref="BuilderLocals.TypeSubstitutions"/>; constructed generics are
+    /// rebuilt argument-by-argument.
+    /// </summary>
+    private static INamedTypeSymbol? SubstituteTypeParameters(
+        ITypeSymbol? type,
+        BuilderLocals? locals)
+    {
+        if (type == null)
+            return null;
+
+        if (type is ITypeParameterSymbol parameter)
+        {
+            return locals?.TypeSubstitutions != null &&
+                   locals.TypeSubstitutions.TryGetValue(parameter.OriginalDefinition,
+                       out var substituted)
+                ? substituted as INamedTypeSymbol
+                : null;
+        }
+        if (type is not INamedTypeSymbol named ||
+            !named.IsGenericType || named.TypeArguments.Length == 0)
+            return type as INamedTypeSymbol;
+
+        var substitutedArguments = new ITypeSymbol[named.TypeArguments.Length];
+        var changed = false;
+        for (var i = 0; i < named.TypeArguments.Length; i++)
+        {
+            var argument = named.TypeArguments[i];
+            var replaced = SubstituteTypeParameters(argument, locals);
+            if (replaced != null && !SymbolEqualityComparer.Default.Equals(replaced, argument))
+            {
+                substitutedArguments[i] = replaced;
+                changed = true;
+            }
+            else
+            {
+                substitutedArguments[i] = argument;
+            }
+        }
+
+        return changed ? named.ConstructedFrom.Construct(substitutedArguments) : named;
+    }
+
 
     private static IdentifierNameSyntax? ExtractRootIdentifier(ExpressionSyntax expression)
     {

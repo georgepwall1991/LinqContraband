@@ -9133,5 +9133,132 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
 
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
+    [Fact]
+    public async Task TestInnocent_ElseBranchGuardDoesNotRemoveNamed_ShouldNotTrigger()
+    {
+        // Setters in the else of if (p.Name == "Price") target the complement;
+        // treating them as filtered to Price would wrongly erase its config.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                {
+                    if (p.Name == ""Price"")
+                    {
+                    }
+                    else
+                    {
+                        p.SetPrecision(null);
+                        p.SetScale(null);
+                    }
+                }
+            }
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_GenericBaseApplyConfiguration_ShouldNotTrigger()
+    {
+        // BaseContext<T>.OnModelCreating applies PriceConfiguration<T>;
+        // DerivedContext : BaseContext<Order> binds T to Order.
+        var test = Usings + Mocks + @"
+    }
+
+    public class PriceConfiguration<T> : IEntityTypeConfiguration<T> where T : class
+    {
+        public void Configure(EntityTypeBuilder<T> builder)
+        {
+            builder.Property(""Price"").HasPrecision(18, 4);
+        }
+    }
+
+    public abstract class BaseContext<T> : DbContext where T : class
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfiguration(new PriceConfiguration<T>());
+        }
+    }
+
+    public class DerivedContext : BaseContext<Order>
+    {
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_IgnoreAnySkipsImplicitOwnedNavigation_ShouldNotTrigger()
+    {
+        // IgnoreAny<Money>() removes the type from convention discovery, so the
+        // implicit [Owned] navigation never materializes.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            configurationBuilder.IgnoreAny<Money>();
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Money { get; set; }
+    }
+
+    [Microsoft.EntityFrameworkCore.Owned]
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_DelegateFieldCallback_ShouldNotTrigger()
+    {
+        // A field holding an Action<EntityTypeBuilder<Order>> is an unreadable
+        // callback: the entity is conservatively configured.
+        var test = Usings + Mocks + @"
+        private readonly System.Action<EntityTypeBuilder<Order>> _configureOrder;
+
+        public MyDbContext(System.Action<EntityTypeBuilder<Order>> configureOrder)
+        {
+            _configureOrder = configureOrder;
+        }
+
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>(_configureOrder);
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
 
 }
