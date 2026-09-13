@@ -523,12 +523,27 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         // every facet still needs configuration.
         if (IsConfiguredOrIgnored(scan, ownedType, propertyName))
         {
+            if (scan.IgnoredProperties.Contains(GetPropertyKey(ownedType, propertyName)))
+                return true;
+
+            // A usage fails only when it removed every facet the type-level
+            // configuration supplied; surviving facets still apply to it.
+            var typeKey = GetPropertyKey(ownedType, propertyName);
+            var typeFacets = scan.ConfiguredFacets
+                .Where(f => f.StartsWith(typeKey + "|", System.StringComparison.Ordinal))
+                .Select(f => f.Substring(typeKey.Length + 1))
+                .ToList();
             foreach (var (owner, navigation) in usages)
             {
                 var usageKey = GetOwnedPropertyKey(owner, navigation, propertyName);
-                var removedSome = scan.RemovedFacets.Any(f =>
-                    f.StartsWith(usageKey + "|", System.StringComparison.Ordinal));
-                if (removedSome && !HasAnyConfiguredFacet(scan, usageKey))
+                if (HasAnyConfiguredFacet(scan, usageKey))
+                    continue;
+
+                var allRemoved = typeFacets.Count > 0 && typeFacets.All(facet =>
+                    scan.RemovedFacets.Contains(usageKey + "|" + facet) ||
+                    (scan.GlobalRemovedFacets.Contains(facet) &&
+                     !scan.GloballyRestoredFacets.Contains(usageKey + "|" + facet)));
+                if (allRemoved)
                     return false;
             }
 

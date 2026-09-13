@@ -150,6 +150,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         CancellationToken cancellationToken,
         INamedTypeSymbol? entityFilter = null)
     {
+        var matched = false;
         foreach (var iface in type.AllInterfaces)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -169,6 +170,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             {
                 continue;
             }
+            matched = true;
+
             // ApplyConfiguration calls Entity<TEntity>() internally: the entity
             // is (re)mapped even when an earlier Ignore<T>() removed it.
             scan.IgnoredEntities.Remove(entityType);
@@ -209,6 +212,18 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     new PropertyContext { EntityType = entityType }, scan, cancellationToken,
                     dispatchType: type);
             }
+        }
+
+        // ApplyConfiguration<TEntity>(config) names the entity even when the
+        // implementation's interface cannot be resolved concretely (a generic
+        // PriceConfiguration<T> constructed for Order): EF still runs its
+        // Configure for the entity, so treat it as opaquely configured.
+        if (!matched && entityFilter != null)
+        {
+            scan.IgnoredEntities.Remove(entityFilter);
+            scan.ExplicitEntities.Add(entityFilter);
+            scan.ModelEntities.Add(entityFilter);
+            scan.ConfiguredEntityDecimals.Add(entityFilter);
         }
     }
 
@@ -332,6 +347,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         if (ownedType != null)
                         {
                             scan.OwnedEntities.Add(ownedType);
+                            // An explicit OwnsOne/OwnsMany reintroduces a type an
+                            // earlier Ignore<T>() dropped: EF maps it again.
+                            scan.IgnoredEntities.Remove(ownedType);
                             // EF maps the owned type at this call: its
                             // [EntityTypeConfiguration] runs now, before anything
                             // chained after the invocation.
@@ -1023,7 +1041,23 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 typeSubstitutions = new Dictionary<ITypeParameterSymbol, ITypeSymbol>(
                     SymbolEqualityComparer.Default);
                 for (var i = 0; i < resolved.TypeParameters.Length; i++)
-                    typeSubstitutions[resolved.TypeParameters[i]] = resolved.TypeArguments[i];
+                {
+                    // Compose with the caller's substitutions: Inner<T>(b) inside
+                    // Configure<Order> passes T, which the caller already bound
+                    // to Order — resolve transitively.
+                    var typeArgument = resolved.TypeArguments[i];
+                    var hops = 0;
+                    while (typeArgument is ITypeParameterSymbol parameter &&
+                           locals.TypeSubstitutions != null &&
+                           locals.TypeSubstitutions.TryGetValue(
+                               parameter.OriginalDefinition, out var outer) &&
+                           hops++ < 8)
+                    {
+                        typeArgument = outer;
+                    }
+
+                    typeSubstitutions[resolved.TypeParameters[i]] = typeArgument;
+                }
             }
 
             foreach (var syntaxRef in method.DeclaringSyntaxReferences)
@@ -1960,7 +1994,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         // A model-wide iteration with a name filter (GetEntityTypes() →
         // GetProperties().Where(p => p.Name == "Tax")) scopes to that name on
         // every entity — ambiguous across entities, but not global.
-        var modelWideFilter = FindCallInReceiverChain(write, "Where") is { } modelWhere
+        var modelWhere = FindCallInReceiverChain(write, "Where");
+        var modelWideFilter = modelWhere != null
             ? ExtractNameFilter(modelWhere, locals.SemanticModel, cancellationToken)
             : null;
         if (modelWideFilter != null)
@@ -1981,6 +2016,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return;
         }
 
+        // A Where filter we cannot parse (p.Name.StartsWith("Tax"), ...) selects
+        // a subset: treating the removal as unfiltered would erase unrelated
+        // configuration. Record nothing — same boundary as the entity branch.
+        if (modelWhere != null && removesConfiguration)
+            return;
+
         // An unfiltered model-wide iteration (GetEntityTypes() → GetProperties()
         // → SetPrecision(...)) writes the facet on every decimal property.
         // Write order decides: a removal clears the facet globally and undoes
@@ -1993,6 +2034,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 scan.GlobalRemovedFacets.Add(facet);
                 scan.GlobalDecimalFacets.Remove(facet);
                 scan.GlobalNullableDecimalFacets.Remove(facet);
+                // A later global removal supersedes earlier per-property
+                // restorations of the same facet.
+                RemoveKeysWithSuffix(scan.GloballyRestoredFacets, "|" + facet);
             }
         }
         else
@@ -2002,6 +2046,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 scan.GlobalDecimalFacets.Add(facet);
                 scan.GlobalNullableDecimalFacets.Add(facet);
                 scan.GlobalRemovedFacets.Remove(facet);
+                // The bulk write supersedes earlier per-property removals of
+                // the facet: EF applies writes in order.
+                RemoveKeysWithSuffix(scan.RemovedFacets, "|" + facet);
             }
         }
     }
@@ -2162,6 +2209,22 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         foreach (var key in keys)
         {
             if (key.StartsWith(prefix, StringComparison.Ordinal))
+                (stale ??= new List<string>()).Add(key);
+        }
+
+        if (stale == null)
+            return;
+
+        foreach (var key in stale)
+            keys.Remove(key);
+    }
+
+    private static void RemoveKeysWithSuffix(HashSet<string> keys, string suffix)
+    {
+        List<string>? stale = null;
+        foreach (var key in keys)
+        {
+            if (key.EndsWith(suffix, StringComparison.Ordinal))
                 (stale ??= new List<string>()).Add(key);
         }
 
@@ -2338,8 +2401,31 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 semanticModel, cancellationToken);
             if (argumentType == null || argumentType.TypeKind == TypeKind.Interface)
             {
-                // An interface-typed argument with no resolvable initializer hides
-                // the concrete configuration; stay conservative.
+                // An interface-typed argument hides the concrete configuration,
+                // but the interface itself names the entity it configures:
+                // mark that entity opaquely configured rather than warn.
+                var configInterface = compilationModel.Compilation.GetTypeByMetadataName(
+                    "Microsoft.EntityFrameworkCore.IEntityTypeConfiguration`1");
+                if (configInterface != null && argumentType != null)
+                {
+                    foreach (var iface in argumentType.AllInterfaces.Concat(
+                                 new[] { argumentType }))
+                    {
+                        if (!SymbolEqualityComparer.Default.Equals(
+                                iface.OriginalDefinition, configInterface) ||
+                            iface.TypeArguments.Length != 1 ||
+                            iface.TypeArguments[0] is not INamedTypeSymbol entity)
+                            continue;
+
+                        scan.IgnoredEntities.Remove(entity);
+                        scan.ExplicitEntities.Add(entity);
+                        scan.ModelEntities.Add(entity);
+                        scan.ConfiguredEntityDecimals.Add(entity);
+                    }
+                }
+
+                // The hidden implementation may configure other entities too;
+                // stay conservative.
                 scan.AppliesAllConfigurations = true;
                 return;
             }
