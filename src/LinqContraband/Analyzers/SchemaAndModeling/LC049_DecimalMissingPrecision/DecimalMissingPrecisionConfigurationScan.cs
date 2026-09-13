@@ -49,12 +49,29 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     break;
                 }
 
+                // A hook inherited from a generic base context
+                // (BaseContext<TValue>.ConfigureConventions) resolves its type
+                // parameters through the constructed declaring type.
+                Dictionary<ITypeParameterSymbol, ITypeSymbol>? hookSubstitutions = null;
+                var hookDeclaringType = method.ContainingType;
+                if (hookDeclaringType is { IsGenericType: true } &&
+                    hookDeclaringType.TypeParameters.Length ==
+                    hookDeclaringType.TypeArguments.Length)
+                {
+                    hookSubstitutions = new Dictionary<ITypeParameterSymbol, ITypeSymbol>(
+                        SymbolEqualityComparer.Default);
+                    for (var i = 0; i < hookDeclaringType.TypeParameters.Length; i++)
+                        hookSubstitutions[hookDeclaringType.TypeParameters[i]] =
+                            hookDeclaringType.TypeArguments[i];
+                }
+
                 foreach (var syntaxRef in method.DeclaringSyntaxReferences)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var syntax = syntaxRef.GetSyntax(cancellationToken);
                     ProcessConfigurationSyntax(syntax, compilationModel, null, scan,
-                        cancellationToken, dispatchType: dbContextType);
+                        cancellationToken, dispatchType: dbContextType,
+                        typeSubstitutions: hookSubstitutions);
                 }
 
                 // Executed base.OnModelCreating calls are followed by
@@ -461,6 +478,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                                 cancellationToken, locals) is { } ownedRegistered)
                         {
                             scan.OwnedEntities.Add(ownedRegistered);
+                            scan.StandaloneOwnedEntities.Add(ownedRegistered);
+                            // An explicit Owned<T>() reintroduces a type an
+                            // earlier Ignore<T>() dropped.
+                            scan.IgnoredEntities.Remove(ownedRegistered);
                             ApplyAttributeConfigurations(new[] { ownedRegistered },
                                 compilationModel, scan, cancellationToken);
                         }
@@ -1908,11 +1929,78 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     }
 
     /// <summary>
-    /// A metadata setter whose receiver is a loop variable or alias over entity or
-    /// property metadata. Iterating modelBuilder.Model.GetEntityTypes() covers the
-    /// whole model; iterating one entity's metadata covers that entity; a
-    /// Where(p => p.Name == "X") filter scopes to the named property.
+    /// Detects an `if` guard between the invocation and its enclosing foreach:
+    /// if (p.Name == "Tax") filters like a Where clause. Returns the filtered
+    /// name, or marks the guard unparseable when its shape is not a simple
+    /// name comparison against the loop variable.
     /// </summary>
+    private static bool TryGetLoopGuardName(
+        InvocationExpressionSyntax invocation,
+        BuilderLocals locals,
+        CancellationToken cancellationToken,
+        out string? name,
+        out bool unparseable)
+    {
+        name = null;
+        unparseable = false;
+        var foreachStatement = invocation.Ancestors()
+            .OfType<ForEachStatementSyntax>().FirstOrDefault();
+        if (foreachStatement == null)
+            return false;
+
+        var guards = invocation.Ancestors()
+            .TakeWhile(a => !ReferenceEquals(a, foreachStatement))
+            .OfType<IfStatementSyntax>()
+            .ToList();
+        if (guards.Count == 0)
+            return false;
+
+        // Multiple nested guards conjunctively filter; only a single simple
+        // comparison is understood.
+        if (guards.Count != 1)
+        {
+            unparseable = true;
+            return true;
+        }
+
+        var loopVariable = locals.SemanticModel.GetDeclaredSymbol(foreachStatement,
+            cancellationToken);
+        name = ExtractNameFromCondition(guards[0].Condition, loopVariable,
+            locals.SemanticModel, cancellationToken);
+        unparseable = name == null;
+        return true;
+    }
+
+    private static string? ExtractNameFromCondition(
+        ExpressionSyntax condition,
+        ISymbol? loopVariable,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        if (condition is not BinaryExpressionSyntax binary ||
+            !binary.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.EqualsExpression))
+            return null;
+
+        foreach (var (value, member) in new[] { (binary.Right, binary.Left), (binary.Left, binary.Right) })
+        {
+            var constant = semanticModel.GetConstantValue(value, cancellationToken);
+            if (!constant.HasValue || constant.Value is not string name)
+                continue;
+
+            if (member is MemberAccessExpressionSyntax memberAccess &&
+                memberAccess.Name.Identifier.Text == "Name" &&
+                memberAccess.Expression is IdentifierNameSyntax identifier &&
+                (loopVariable == null || SymbolEqualityComparer.Default.Equals(
+                    semanticModel.GetSymbolInfo(identifier, cancellationToken).Symbol,
+                    loopVariable)))
+            {
+                return name;
+            }
+        }
+
+        return null;
+    }
+
     private static void RecordMetadataIteration(
         InvocationExpressionSyntax invocation,
         BuilderLocals locals,
@@ -2031,6 +2119,26 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var filtered = whereCall != null
                 ? ExtractNameFilter(whereCall, locals.SemanticModel, cancellationToken)
                 : null;
+            // An if (p.Name == "Tax") guard inside the loop filters the same
+            // way; an unparseable guard conservatively blocks removals.
+            if (TryGetLoopGuardName(invocation, locals, cancellationToken,
+                    out var guardName, out var guardUnparseable))
+            {
+                if (guardUnparseable)
+                {
+                    if (removesConfiguration)
+                        return;
+                }
+                else if (filtered != null && filtered != guardName)
+                {
+                    // Disjoint filters: nothing is affected.
+                    return;
+                }
+                else
+                {
+                    filtered = guardName;
+                }
+            }
             if (filtered != null)
             {
                 var filteredContext = new PropertyContext
@@ -2156,6 +2264,25 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         var modelWideFilter = modelWhere != null
             ? ExtractNameFilter(modelWhere, locals.SemanticModel, cancellationToken)
             : null;
+        // An if (p.Name == ...) guard inside the loop filters the same way;
+        // an unparseable guard conservatively blocks removals.
+        if (TryGetLoopGuardName(invocation, locals, cancellationToken,
+                out var modelGuardName, out var modelGuardUnparseable))
+        {
+            if (modelGuardUnparseable)
+            {
+                if (removesConfiguration)
+                    return;
+            }
+            else if (modelWideFilter != null && modelWideFilter != modelGuardName)
+            {
+                return;
+            }
+            else
+            {
+                modelWideFilter = modelGuardName;
+            }
+        }
         if (modelWideFilter != null)
         {
             if (removesConfiguration)
@@ -2365,6 +2492,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         scan.ModelEntities.Remove(entity);
         scan.DetachedEntities.Remove(entity);
         scan.ConfiguredEntityDecimals.Remove(entity);
+        scan.StandaloneOwnedEntities.Remove(entity);
     }
 
     private static void RemoveKeysWithPrefix(HashSet<string> keys, string prefix)

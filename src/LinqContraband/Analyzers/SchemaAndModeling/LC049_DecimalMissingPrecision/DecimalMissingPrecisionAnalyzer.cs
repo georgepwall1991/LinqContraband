@@ -137,7 +137,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         System.Threading.CancellationToken cancellationToken)
     {
         // Owned types contribute columns to the owner's table, so their decimals need precision too.
-        var queue = new Queue<INamedTypeSymbol>(entityTypes.Concat(scan.OwnedEntities));
+        // Standalone Owned<T>() registrations are mapped directly; navigation-
+        // registered owned types are only reachable through surviving
+        // navigations — an ignored OwnsOne must not resurrect them.
+        var queue = new Queue<INamedTypeSymbol>(
+            entityTypes.Concat(scan.StandaloneOwnedEntities));
         while (queue.Count > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -643,11 +647,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             return false;
 
         // The owner is itself an owned type: this usage is JSON only when every
-        // usage mapping the owner is JSON.
-        return scan.OwnedUsages.TryGetValue(owner, out var ownerUsages) &&
+        // usage mapping the owner is JSON. The visited set is path-local —
+        // unwind before returning so siblings can revisit shared ancestors.
+        var result = scan.OwnedUsages.TryGetValue(owner, out var ownerUsages) &&
                ownerUsages.Count > 0 &&
                ownerUsages.All(u =>
                    IsJsonOwnedUsage(scan, u.Owner, u.Navigation, visited));
+        visited.Remove(key);
+        return result;
     }
 
     private static bool IsOwnedUsageConfigured(
@@ -799,12 +806,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 // that removed every facet the attribute supplies defeats it.
                 var entityKey = GetPropertyKey(entityType, property.Name);
                 var declaringKey = GetPropertyKey(declaringType, property.Name);
+                // A detached entity maps inherited properties independently:
+                // removal markers on the declaring base do not apply to it.
+                var detached = PathCrossesDetached(scan, entityType, declaringType);
                 var defeated = suppliedFacets.All(facet =>
                     scan.RemovedFacets.Contains(entityKey + "|" + facet) ||
-                    scan.RemovedFacets.Contains(declaringKey + "|" + facet) ||
+                    (!detached &&
+                     scan.RemovedFacets.Contains(declaringKey + "|" + facet)) ||
                     (scan.GlobalRemovedFacets.Contains(facet) &&
                      !scan.GloballyRestoredFacets.Contains(entityKey + "|" + facet) &&
-                     !scan.GloballyRestoredFacets.Contains(declaringKey + "|" + facet)));
+                     (detached ||
+                      !scan.GloballyRestoredFacets.Contains(declaringKey + "|" + facet))));
                 if (!defeated)
                     return true;
             }
@@ -913,12 +925,16 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         var entityKey = GetPropertyKey(entityType, propertyName);
         var declaringKey = GetPropertyKey(declaringType, propertyName);
         var facetList = facets as IList<string> ?? facets.ToList();
+        // A detached entity maps inherited properties independently: removal
+        // markers on the declaring base do not apply to it.
+        var detached = PathCrossesDetached(scan, entityType, declaringType);
         var removed = facetList.All(facet =>
             (scan.GlobalRemovedFacets.Contains(facet) &&
              !scan.GloballyRestoredFacets.Contains(entityKey + "|" + facet) &&
-             !scan.GloballyRestoredFacets.Contains(declaringKey + "|" + facet)) ||
+             (detached ||
+              !scan.GloballyRestoredFacets.Contains(declaringKey + "|" + facet))) ||
             scan.RemovedFacets.Contains(entityKey + "|" + facet) ||
-            scan.RemovedFacets.Contains(declaringKey + "|" + facet));
+            (!detached && scan.RemovedFacets.Contains(declaringKey + "|" + facet)));
         if (removed)
             return true;
 
@@ -1154,9 +1170,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         public HashSet<INamedTypeSymbol> ConfiguredEntityDecimals { get; } =
             new(SymbolEqualityComparer.Default);
         // Facets a property-level call reconfigured after a model-wide removal:
-        // write order wins, so these defeat GlobalRemovedFacets.
         public HashSet<string> GloballyRestoredFacets { get; } =
             new(System.StringComparer.Ordinal);
+
+        // modelBuilder.Owned<T>()/Owned(Type) registers an owned type mapped
+        // directly — not through a navigation — so expansion seeds from it.
+        public HashSet<INamedTypeSymbol> StandaloneOwnedEntities { get; } =
+            new(SymbolEqualityComparer.Default);
 
 
         // An explicit Entity<T>() call maps the entity even when the class carries

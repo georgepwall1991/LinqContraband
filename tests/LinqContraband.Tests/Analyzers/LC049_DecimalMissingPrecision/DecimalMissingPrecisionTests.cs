@@ -8971,4 +8971,167 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestInnocent_LoopGuardedRemovalKeepsOtherProperties_ShouldNotTrigger()
+    {
+        // if (p.Name == "Tax") inside the loop filters the removal: Price
+        // keeps its HasPrecision configuration.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                {
+                    if (p.Name == ""Tax"")
+                    {
+                        p.SetPrecision(null);
+                        p.SetScale(null);
+                    }
+                }
+            }
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_UnparseableLoopGuardBlocksRemoval_ShouldNotTrigger()
+    {
+        // if (p.Name.StartsWith("Tax")) selects a subset we cannot name:
+        // conservatively record nothing rather than a global removal.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price).HasPrecision(18, 4);
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                {
+                    if (p.Name.StartsWith(""Tax""))
+                    {
+                        p.SetPrecision(null);
+                        p.SetScale(null);
+                    }
+                }
+            }
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_DetachedEntityIgnoresBaseRemovals_ShouldNotTrigger()
+    {
+        // Derived is detached: removing facets through Base's metadata does
+        // not defeat the attribute on Derived's independent mapping.
+        var test = Usings + Mocks + @"
+        public DbSet<Base> Bases { get; set; }
+        public DbSet<Derived> Deriveds { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Derived>().HasBaseType((Type)null);
+            foreach (var p in modelBuilder.Entity<Base>().Metadata.GetProperties())
+            {
+                p.SetPrecision(null);
+                p.SetScale(null);
+            }
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        [Microsoft.EntityFrameworkCore.Precision(18, 4)]
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Derived : Base
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_IgnoredOwnsOneDoesNotExpandNested_ShouldNotTrigger()
+    {
+        // OwnsOne(Details) then Ignore(Details): the owned mapping is gone, so
+        // the nested [Owned] Cost type is never discovered.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Details);
+            modelBuilder.Entity<Order>().Ignore(o => o.Details);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Details Details { get; set; }
+    }
+
+    public class Details
+    {
+        public Cost Cost { get; set; }
+    }
+
+    [Microsoft.EntityFrameworkCore.Owned]
+    public class Cost
+    {
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_GenericBaseContextConventions_ShouldNotTrigger()
+    {
+        // BaseContext<TValue>.ConfigureConventions with Properties<TValue>()
+        // resolves TValue through the constructed base: BaseContext<decimal>
+        // configures every decimal property.
+        var test = Usings + Mocks + @"
+    }
+
+    public abstract class BaseContext<TValue> : DbContext
+    {
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            configurationBuilder.Properties<TValue>().HavePrecision(18, 4);
+        }
+    }
+
+    public class DerivedContext : BaseContext<decimal>
+    {
+        public DbSet<Order> Orders { get; set; }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }
