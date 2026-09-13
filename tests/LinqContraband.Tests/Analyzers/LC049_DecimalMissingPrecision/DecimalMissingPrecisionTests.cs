@@ -8736,4 +8736,127 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
     }
 
 
+    [Fact]
+    public async Task TestInnocent_OwnedBuilderLocalToJson_ShouldNotTrigger()
+    {
+        // var owned = ...OwnsOne(o => o.Total); owned.ToJson() — the local
+        // carries the owned context; the JSON mapping still applies.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var owned = modelBuilder.Entity<Order>().OwnsOne(o => o.Total);
+            owned.ToJson();
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_IgnoredBaseDoesNotShareConfiguration_ShouldTrigger()
+    {
+        // Ignore<Base>() drops the base from the model: A and B map inherited
+        // properties independently, so configuring A.Price leaves B.Price
+        // unconfigured.
+        var test = Usings + Mocks + @"
+        public DbSet<Base> Bases { get; set; }
+        public DbSet<A> As { get; set; }
+        public DbSet<B> Bs { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Ignore<Base>();
+            modelBuilder.Entity<A>().Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class A : Base { }
+    public class B : Base { }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_EntityWideSetAfterGlobalRemoval_ShouldNotTrigger()
+    {
+        // A model-wide removal followed by an entity-wide setter restores the
+        // facets for that entity's properties.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                {
+                    p.SetPrecision(null);
+                    p.SetScale(null);
+                }
+            }
+            foreach (var p in modelBuilder.Entity<Order>().Metadata.GetProperties())
+            {
+                p.SetPrecision(18);
+                p.SetScale(4);
+            }
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_IgnoredThenRecreatedOwnsOneLosesJson_ShouldTrigger()
+    {
+        // ToJson → Ignore(Total) → OwnsOne(Total): EF recreates a relational
+        // mapping, so the unconfigured decimal warns.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total, b => b.ToJson());
+            modelBuilder.Entity<Order>().Ignore(o => o.Total);
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }

@@ -391,6 +391,23 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                                 scan.JsonOwnedNavigations.Add(
                                     jsonOwner.Type.ToDisplayString() + "|" + jsonNavigation);
                         }
+                        else if (invocation.Expression is MemberAccessExpressionSyntax
+                                 jsonAccess &&
+                                 ExtractRootIdentifier(jsonAccess.Expression) is { } jsonRoot &&
+                                 locals.SemanticModel.GetSymbolInfo(jsonRoot, cancellationToken)
+                                     .Symbol is ILocalSymbol jsonLocal &&
+                                 locals.ResolveLocal(jsonLocal, invocation.SpanStart) is
+                                 {
+                                     Kind: LocalKind.Owned,
+                                     OwnedOwner: { } jsonLocalOwner,
+                                     OwnedNavigation: { } jsonLocalNavigation
+                                 })
+                        {
+                            // var owned = b.Entity<Order>().OwnsOne(o => o.Total);
+                            // owned.ToJson() — the local carries the owned context.
+                            scan.JsonOwnedNavigations.Add(
+                                jsonLocalOwner.ToDisplayString() + "|" + jsonLocalNavigation);
+                        }
                     }
                     break;
 
@@ -2035,7 +2052,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     // removal cleared; the stale removal markers must go.
                     var restored = new HashSet<string>(
                         scan.RemovedFacets
-                            .Where(k => k.StartsWith(entityPrefix, StringComparison.Ordinal)),
+                            .Where(k => k.StartsWith(entityPrefix, StringComparison.Ordinal))
+                            .Select(k => k.Substring(0, k.LastIndexOf('|'))),
                         StringComparer.Ordinal);
                     var currentType = target.Type;
                     while (currentType != null &&
@@ -2059,7 +2077,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     foreach (var key in restored)
                     {
                         foreach (var facet in facets)
+                        {
                             scan.RemovedFacets.Remove(key + "|" + facet);
+                            // An entity-wide setter after a model-wide removal
+                            // restores the facet for this entity's properties.
+                            if (scan.GlobalRemovedFacets.Contains(facet))
+                                scan.GloballyRestoredFacets.Add(key + "|" + facet);
+                        }
                     }
                 }
             }
@@ -2249,10 +2273,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         var context = ResolvePropertyContext(invocation, locals, cancellationToken);
         RecordConfiguration(scan, context, propertyName, configured: false);
-        // Ignoring a navigation also drops an earlier explicit OwnsOne/OwnsMany.
+        // Ignoring a navigation also drops an earlier explicit OwnsOne/OwnsMany
+        // and any JSON mapping recorded for it — a later OwnsOne recreates a
+        // relational mapping.
         if (context.EntityType != null)
-            scan.ExplicitOwnedNavigations.Remove(
-                context.EntityType.ToDisplayString() + "|" + propertyName);
+        {
+            var navigationKey = context.EntityType.ToDisplayString() + "|" + propertyName;
+            scan.ExplicitOwnedNavigations.Remove(navigationKey);
+            scan.JsonOwnedNavigations.Remove(navigationKey);
+        }
     }
 
     /// <summary>
@@ -2270,6 +2299,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         RemoveKeysWithPrefix(scan.IncludedProperties, prefix);
         RemoveKeysWithPrefix(scan.ConfiguredFacets, prefix);
         RemoveKeysWithPrefix(scan.ExplicitOwnedNavigations, prefix);
+        RemoveKeysWithPrefix(scan.JsonOwnedNavigations, prefix);
         RemoveKeysWithPrefix(scan.RemovedFacets, prefix);
         RemoveKeysWithPrefix(scan.ConfiguredEntityFacets, prefix);
         scan.ExplicitEntities.Remove(entity);

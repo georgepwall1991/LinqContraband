@@ -701,6 +701,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         INamedTypeSymbol type,
         HashSet<INamedTypeSymbol> modelEntities)
     {
+        // Ignore<T>() drops the type from the model even when DbSet discovery
+        // seeded it: derived entities then map inherited properties
+        // independently.
+        if (scan.IgnoredEntities.Contains(type))
+            return false;
+
         if (modelEntities.Contains(type) || scan.OwnedEntities.Contains(type) ||
             scan.ExplicitEntities.Contains(type))
             return true;
