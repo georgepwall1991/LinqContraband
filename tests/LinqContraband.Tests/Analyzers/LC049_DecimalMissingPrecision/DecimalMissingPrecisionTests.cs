@@ -8859,4 +8859,116 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestCrime_ConfigBuilderMetadataIterationScopedToEntity_ShouldTrigger()
+    {
+        // builder.Metadata.GetProperties() inside IEntityTypeConfiguration<Order>
+        // iterates Order's metadata only — Invoice's decimals stay unconfigured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Invoice> Invoices { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyConfiguration(new OrderConfig());
+        }
+    }
+
+    public class OrderConfig : IEntityTypeConfiguration<Order>
+    {
+        public void Configure(EntityTypeBuilder<Order> builder)
+        {
+            foreach (var p in builder.Metadata.GetProperties())
+            {
+                p.SetPrecision(18);
+                p.SetScale(4);
+            }
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ToJsonInMethodGroupCallback_ShouldNotTrigger()
+    {
+        // OwnsOne(o => o.Total, ConfigureTotal) where ConfigureTotal calls
+        // builder.ToJson() — the callback parameter is the owned builder.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total, ConfigureTotal);
+        }
+
+        private static void ConfigureTotal(OwnedNavigationBuilder<Order, Money> builder)
+        {
+            builder.ToJson();
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_NestedOwnedInsideJsonUsage_ShouldNotTrigger()
+    {
+        // Details is ToJson()'d, so the nested [Owned] Cost type lives inside
+        // the same JSON column — its decimals need no precision.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Details, b => b.ToJson());
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Details Details { get; set; }
+    }
+
+    public class Details
+    {
+        public Cost Cost { get; set; }
+    }
+
+    [Microsoft.EntityFrameworkCore.Owned]
+    public class Cost
+    {
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }

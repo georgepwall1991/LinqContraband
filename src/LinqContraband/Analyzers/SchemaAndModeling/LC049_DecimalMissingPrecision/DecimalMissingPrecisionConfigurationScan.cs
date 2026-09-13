@@ -395,18 +395,43 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                                  jsonAccess &&
                                  ExtractRootIdentifier(jsonAccess.Expression) is { } jsonRoot &&
                                  locals.SemanticModel.GetSymbolInfo(jsonRoot, cancellationToken)
-                                     .Symbol is ILocalSymbol jsonLocal &&
-                                 locals.ResolveLocal(jsonLocal, invocation.SpanStart) is
-                                 {
-                                     Kind: LocalKind.Owned,
-                                     OwnedOwner: { } jsonLocalOwner,
-                                     OwnedNavigation: { } jsonLocalNavigation
-                                 })
+                                     .Symbol is { } jsonSymbol)
                         {
-                            // var owned = b.Entity<Order>().OwnsOne(o => o.Total);
-                            // owned.ToJson() — the local carries the owned context.
-                            scan.JsonOwnedNavigations.Add(
-                                jsonLocalOwner.ToDisplayString() + "|" + jsonLocalNavigation);
+                            if (jsonSymbol is ILocalSymbol jsonLocal &&
+                                locals.ResolveLocal(jsonLocal, invocation.SpanStart) is
+                                {
+                                    Kind: LocalKind.Owned,
+                                    OwnedOwner: { } jsonLocalOwner,
+                                    OwnedNavigation: { } jsonLocalNavigation
+                                })
+                            {
+                                // var owned = b.Entity<Order>().OwnsOne(o => o.Total);
+                                // owned.ToJson() — the local carries the owned context.
+                                scan.JsonOwnedNavigations.Add(
+                                    jsonLocalOwner.ToDisplayString() + "|" + jsonLocalNavigation);
+                            }
+                            else if (jsonSymbol is IParameterSymbol jsonParameter &&
+                                     locals.ParameterEntities?.TryGetValue(jsonParameter,
+                                         out var jsonBound) == true &&
+                                     jsonBound.IsOwned &&
+                                     jsonBound.OwnedOwner != null &&
+                                     jsonBound.OwnedNavigation != null)
+                            {
+                                // OwnsOne(o => o.Total, ConfigureTotal): the
+                                // callback parameter is the owned builder.
+                                scan.JsonOwnedNavigations.Add(
+                                    jsonBound.OwnedOwner.ToDisplayString() + "|" +
+                                    jsonBound.OwnedNavigation);
+                            }
+                            else if (jsonSymbol is IParameterSymbol &&
+                                     locals.DefaultContext is { IsOwned: true } jsonDefault &&
+                                     jsonDefault.OwnedOwner != null &&
+                                     jsonDefault.OwnedNavigation != null)
+                            {
+                                scan.JsonOwnedNavigations.Add(
+                                    jsonDefault.OwnedOwner.ToDisplayString() + "|" +
+                                    jsonDefault.OwnedNavigation);
+                            }
                         }
                     }
                     break;
@@ -1962,10 +1987,44 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         // and Model.FindEntityType() both name the entity.
         var entityCall = FindCallInReceiverChain(entityWrite ?? write, "Entity") ??
                          FindCallInReceiverChain(entityWrite ?? write, "FindEntityType");
+        EntityTarget target;
         if (entityCall != null)
         {
-            var target = ResolveEntityTypeArgument(entityCall, locals.CompilationModel,
+            target = ResolveEntityTypeArgument(entityCall, locals.CompilationModel,
                 locals.SemanticModel, cancellationToken, locals);
+        }
+        else
+        {
+            // builder.Metadata.GetProperties() inside an applied configuration:
+            // the builder parameter carries the entity context — the iteration
+            // scopes to it, not the whole model.
+            var iterationRoot = ExtractRootIdentifier(entityWrite ?? write);
+            var rootSymbol = iterationRoot == null
+                ? null
+                : locals.SemanticModel.GetSymbolInfo(iterationRoot, cancellationToken).Symbol;
+            if (rootSymbol is IParameterSymbol iterationParameter &&
+                locals.ParameterEntities?.TryGetValue(iterationParameter,
+                    out var iterationTarget) == true &&
+                !iterationTarget.IsOwned &&
+                iterationTarget.EntityType != null)
+            {
+                target = new EntityTarget(iterationTarget.EntityType,
+                    iterationTarget.IsShared);
+            }
+            else if (rootSymbol is IParameterSymbol &&
+                     locals.DefaultContext?.EntityType != null)
+            {
+                target = new EntityTarget(locals.DefaultContext.EntityType,
+                    locals.DefaultContext.IsShared);
+            }
+            else
+            {
+                target = new EntityTarget(null);
+            }
+        }
+
+        if (target.Type != null)
+        {
 
             // A Where(p => p.Name == "Price") filter narrows to the named property.
             var whereCall = FindCallInReceiverChain(write, "Where");

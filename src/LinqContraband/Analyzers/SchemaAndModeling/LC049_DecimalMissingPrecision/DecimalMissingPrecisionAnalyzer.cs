@@ -512,12 +512,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             current = current.BaseType;
         }
     }
+
     private static bool IsOwnedPropertyConfigured(
         INamedTypeSymbol ownedType,
         IPropertySymbol property,
         ConfigurationScan scan)
     {
         var propertyName = property.Name;
+
 
         // Each owned navigation produces a separate EF mapping; the property is only
         // fully configured when every usage configures it — by fluent calls or by
@@ -526,9 +528,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             return false;
 
         // ToJson() usages serialize into a JSON column — no decimal(18,2)
-        // mapping — so only relational usages need configuration.
-        usages = usages.Where(u =>
-                !scan.JsonOwnedNavigations.Contains(u.Owner.ToDisplayString() + "|" + u.Navigation))
+        // mapping — so only relational usages need configuration. A nested
+        // owned type inherits JSON storage when every usage of its owner is
+        // JSON-mapped.
+        usages = usages.Where(u => !IsJsonOwnedUsage(scan, u.Owner, u.Navigation))
             .ToList();
         if (usages.Count == 0)
             return true;
@@ -610,6 +613,41 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Whether an owned usage serializes into a JSON column: either the
+    /// navigation itself was ToJson()'d, or every usage of its owner type is
+    /// JSON-mapped (a nested owned type lives inside the parent's JSON column).
+    /// </summary>
+    private static bool IsJsonOwnedUsage(
+        ConfigurationScan scan,
+        INamedTypeSymbol owner,
+        string navigation)
+    {
+        return IsJsonOwnedUsage(scan, owner, navigation,
+            new HashSet<string>(System.StringComparer.Ordinal));
+    }
+
+    private static bool IsJsonOwnedUsage(
+        ConfigurationScan scan,
+        INamedTypeSymbol owner,
+        string navigation,
+        HashSet<string> visited)
+    {
+        var key = owner.ToDisplayString() + "|" + navigation;
+        if (scan.JsonOwnedNavigations.Contains(key))
+            return true;
+
+        if (!visited.Add(key))
+            return false;
+
+        // The owner is itself an owned type: this usage is JSON only when every
+        // usage mapping the owner is JSON.
+        return scan.OwnedUsages.TryGetValue(owner, out var ownerUsages) &&
+               ownerUsages.Count > 0 &&
+               ownerUsages.All(u =>
+                   IsJsonOwnedUsage(scan, u.Owner, u.Navigation, visited));
     }
 
     private static bool IsOwnedUsageConfigured(
@@ -890,8 +928,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             {
                 // A JSON-mapped usage has no relational column to remove facets
                 // from.
-                if (scan.JsonOwnedNavigations.Contains(
-                        usage.Owner.ToDisplayString() + "|" + usage.Navigation))
+                if (IsJsonOwnedUsage(scan, usage.Owner, usage.Navigation))
                     continue;
 
                 var key = GetOwnedPropertyKey(usage.Owner, usage.Navigation, propertyName);
