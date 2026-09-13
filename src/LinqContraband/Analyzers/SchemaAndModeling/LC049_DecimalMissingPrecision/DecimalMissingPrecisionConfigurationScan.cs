@@ -165,7 +165,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         CompilationModel compilationModel,
         ConfigurationScan scan,
         CancellationToken cancellationToken,
-        INamedTypeSymbol? entityFilter = null)
+        INamedTypeSymbol? entityFilter = null,
+        int registrationPosition = -1)
     {
         var matched = false;
         foreach (var iface in type.AllInterfaces)
@@ -193,7 +194,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             // is (re)mapped even when an earlier Ignore<T>() removed it.
             scan.IgnoredEntities.Remove(entityType);
             scan.ExplicitEntities.Add(entityType);
-            scan.ModelEntities.Add(entityType);
+            if (scan.ModelEntities.Add(entityType))
+                scan.EntityRegistrationPositions[entityType] = registrationPosition;
 
 
             // Resolve the interface member implementation so explicit implementations
@@ -238,8 +240,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (!matched && entityFilter != null)
         {
             scan.IgnoredEntities.Remove(entityFilter);
-            scan.ExplicitEntities.Add(entityFilter);
-            scan.ModelEntities.Add(entityFilter);
+            if (scan.ModelEntities.Add(entityFilter))
+                scan.EntityRegistrationPositions[entityFilter] = registrationPosition;
             scan.ConfiguredEntityDecimals.Add(entityFilter);
         }
     }
@@ -322,7 +324,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         foreach (var invocation in invocations)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            scan.CurrentPosition = invocation.SpanStart;
+            scan.CurrentPosition = scan.NextSequence++;
             // Bodies that never execute (uninvoked local functions, lambdas stored in
             // unreferenced locals) configure nothing.
             if (!locals.IsExecuted(invocation))
@@ -418,9 +420,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         {
                             var navigationKey = owner.Type.ToDisplayString() + "|" + navigation;
                             scan.ExplicitOwnedNavigations.Add(navigationKey);
-                            if (!scan.OwnedNavigationPositions.ContainsKey(navigationKey))
-                                scan.OwnedNavigationPositions[navigationKey] =
-                                    invocation.SpanStart;
+                            // A re-registered navigation starts a new mapping
+                            // lifetime: overwrite any earlier position.
+                            scan.OwnedNavigationPositions[navigationKey] =
+                                scan.CurrentPosition;
                         }
                     }
 
@@ -562,6 +565,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                             var wasIgnored = scan.IgnoredEntities.Remove(mapped.Type);
                             scan.ExplicitEntities.Add(mapped.Type);
                             var firstMapping = scan.ModelEntities.Add(mapped.Type);
+                            if (firstMapping)
+                                scan.EntityRegistrationPositions[mapped.Type] =
+                                    scan.CurrentPosition;
                             if (!wasIgnored && !firstMapping &&
                                 !HasNotMappedAttribute(mapped.Type))
                             {
@@ -715,7 +721,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                                 ResolveTypeSyntax(baseTypeSyntax, compilationModel,
                                     semanticModel, cancellationToken, locals) is { } baseType)
                             {
-                                scan.ModelEntities.Add(baseType);
+                                if (scan.ModelEntities.Add(baseType))
+                                    scan.EntityRegistrationPositions[baseType] =
+                                        scan.CurrentPosition;
                                 scan.ExplicitEntities.Add(baseType);
                             }
                         }
@@ -2376,6 +2384,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return;
         }
 
+        // A shared-type entity (Entity("Name")) has no CLR members: its
+        // metadata iteration configures nothing we track.
+        if (target.IsShared)
+            return;
+
         if (target.Type != null)
         {
             if (filtered != null)
@@ -2431,7 +2444,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             // The write is replayed onto owned usages discovered after the
             // scan — only those registered before this invocation ran.
             scan.ModelWideMetadataWrites.Add(
-                (invocation.SpanStart, modelWideFilter, facets, removesConfiguration));
+                (scan.CurrentPosition, modelWideFilter, facets, removesConfiguration));
 
             // The iteration touches every entity type already in the model —
             // entities added by later Entity<T>() calls are not covered.
@@ -2459,7 +2472,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         // every entity type currently in the model. Entities mapped by later
         // Entity<T>() calls are not covered.
         scan.ModelWideMetadataWrites.Add(
-            (invocation.SpanStart, null, facets, removesConfiguration));
+            (scan.CurrentPosition, null, facets, removesConfiguration));
         foreach (var entity in scan.ModelEntities)
             RecordEntityMetadataWrite(scan, new EntityTarget(entity), facets,
                 removesConfiguration);
@@ -2757,6 +2770,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var navigationKey = context.EntityType.ToDisplayString() + "|" + propertyName;
             scan.ExplicitOwnedNavigations.Remove(navigationKey);
             scan.JsonOwnedNavigations.Remove(navigationKey);
+            // The owned mapping is destroyed: a later OwnsOne recreates it
+            // fresh, so its replay history resets.
+            scan.OwnedNavigationPositions.Remove(navigationKey);
         }
     }
 
@@ -2778,8 +2794,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         RemoveKeysWithPrefix(scan.JsonOwnedNavigations, prefix);
         RemoveKeysWithPrefix(scan.RemovedFacets, prefix);
         RemoveKeysWithPrefix(scan.ConfiguredEntityFacets, prefix);
+        RemoveKeysWithPrefix(scan.OwnedNavigationPositions, prefix);
+        RemoveKeysWithPrefix(scan.FacetWritePositions, prefix);
         scan.ExplicitEntities.Remove(entity);
         scan.ModelEntities.Remove(entity);
+        scan.EntityRegistrationPositions.Remove(entity);
         scan.DetachedEntities.Remove(entity);
         scan.ConfiguredEntityDecimals.Remove(entity);
     }
@@ -2788,6 +2807,22 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     {
         List<string>? stale = null;
         foreach (var key in keys)
+        {
+            if (key.StartsWith(prefix, StringComparison.Ordinal))
+                (stale ??= new List<string>()).Add(key);
+        }
+
+        if (stale == null)
+            return;
+
+        foreach (var key in stale)
+            keys.Remove(key);
+    }
+
+    private static void RemoveKeysWithPrefix(Dictionary<string, int> keys, string prefix)
+    {
+        List<string>? stale = null;
+        foreach (var key in keys.Keys)
         {
             if (key.StartsWith(prefix, StringComparison.Ordinal))
                 (stale ??= new List<string>()).Add(key);
@@ -3008,7 +3043,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
                         scan.IgnoredEntities.Remove(entity);
                         scan.ExplicitEntities.Add(entity);
-                        scan.ModelEntities.Add(entity);
+                        if (scan.ModelEntities.Add(entity))
+                            scan.EntityRegistrationPositions[entity] =
+                                scan.CurrentPosition;
                         scan.ConfiguredEntityDecimals.Add(entity);
                     }
                 }
@@ -3094,7 +3131,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         try
         {
             ScanConfigurationType(configType, configInterface, compilationModel, scan,
-                cancellationToken, entityFilter);
+                cancellationToken, entityFilter, scan.CurrentPosition);
         }
         finally
         {

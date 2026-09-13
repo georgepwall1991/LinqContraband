@@ -10069,4 +10069,140 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestInnocent_ModelWideIterationCoversImplicitOwned()
+    {
+        // [Owned] navigations on a DbSet entity are discovered during model
+        // initialization — before OnModelCreating — so a GetEntityTypes()
+        // loop configures their decimals too.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                    p.SetPrecision(18);
+            }
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    [Owned]
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_HelperDeclaredEarlierStillConfiguresOwned()
+    {
+        // The helper is declared before OnModelCreating but executes at the
+        // call site — after the OwnsOne registration — so its model-wide
+        // write covers the owned usage.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        private static void ConfigureAll(ModelBuilder modelBuilder)
+        {
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                    p.SetPrecision(18);
+            }
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total);
+            ConfigureAll(modelBuilder);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_OwnsOneAfterIgnoreResetsReplayHistory()
+    {
+        // OwnsOne → model-wide write → Ignore(nav) → OwnsOne: the recreated
+        // mapping postdates the write, so it is not covered.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total);
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                    p.SetPrecision(18);
+            }
+            modelBuilder.Entity<Order>().Ignore(o => o.Total);
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_SharedTypeMetadataIterationDoesNotSuppressClr()
+    {
+        // Entity(""Shared"") is a property-bag entity: iterating its metadata
+        // configures no CLR property, so Order.Price still warns.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var p in modelBuilder.Entity(""Shared"").Metadata.GetProperties())
+                p.SetPrecision(18);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }

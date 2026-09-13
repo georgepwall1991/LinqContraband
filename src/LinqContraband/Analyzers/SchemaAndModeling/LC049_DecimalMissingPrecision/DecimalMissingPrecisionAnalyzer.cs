@@ -257,10 +257,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             return;
 
         var navigationKey = owner.ToDisplayString() + "|" + navigation;
+        // An explicit OwnsOne registers at its call; a convention-discovered
+        // navigation enters the model with its owner (RelationshipDiscovery
+        // runs during model initialization, before OnModelCreating).
         var usagePosition = scan.OwnedNavigationPositions.TryGetValue(navigationKey,
             out var position)
             ? position
-            : int.MaxValue;
+            : scan.EntityRegistrationPositions.TryGetValue(owner, out var ownerPosition)
+                ? ownerPosition
+                : -1;
         var usageContext = new PropertyContext
             { OwnedOwner = owner, OwnedNavigation = navigation };
 
@@ -1253,6 +1258,17 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         public HashSet<INamedTypeSymbol> OwnedEntities { get; } =
             new(SymbolEqualityComparer.Default);
 
+
+        // Scan-wide execution counter: invocation positions are sequence
+        // numbers, not source offsets, so helper bodies declared earlier in a
+        // file still order after the call that ran them.
+        public int NextSequence { get; set; }
+
+        // The execution position at which each entity entered the model:
+        // DbSet-seeded entities and deferred configuration scans use -1
+        // (present before OnModelCreating ran).
+        public Dictionary<INamedTypeSymbol, int> EntityRegistrationPositions { get; } =
+            new(SymbolEqualityComparer.Default);
 
         // Per-facet configuration (key|facet): HasColumnType(null) removes only
         // the column-type facet, leaving a recorded HasPrecision intact.
