@@ -546,8 +546,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                             // An explicit Owned<T>() reintroduces a type an
                             // earlier Ignore<T>() dropped.
                             scan.IgnoredEntities.Remove(ownedRegistered);
-                            ApplyAttributeConfigurations(new[] { ownedRegistered },
-                                compilationModel, scan, cancellationToken);
+                            // Owned<T>() registers a convention only: no
+                            // ownership exists until a navigation maps the
+                            // type, so its [EntityTypeConfiguration] must not
+                            // run here — ExpandOwnedEntities applies it when a
+                            // usage is discovered.
                         }
                     }
 
@@ -622,6 +625,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 case "SetColumnType":
                 case "SetValueConverter":
                 case "SetProviderClrType":
+                case "HasAnnotation":
+                case "SetAnnotation":
                     RecordConfiguredProperty(invocation, locals, scan, cancellationToken);
                     break;
 
@@ -739,6 +744,24 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 case "ApplyConfigurationsFromAssembly":
                     RecordApplyConfigurationsFromAssembly(invocation, compilationModel, locals, scan,
                         semanticModel, cancellationToken);
+                    break;
+
+                case "Add":
+                    // configurationBuilder.Conventions.Add(_ => new MyConvention())
+                    // registers a convention EF runs at model finalization; its
+                    // configuration is opaque to this scan.
+                    if (locals.IsBuilderRooted(invocation) &&
+                        invocation.Expression is MemberAccessExpressionSyntax
+                        {
+                            Expression: MemberAccessExpressionSyntax
+                            {
+                                Name.Identifier.Text: "Conventions"
+                            }
+                        })
+                    {
+                        scan.GlobalDecimalOpaque = true;
+                    }
+
                     break;
 
                 default:
@@ -1313,7 +1336,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     new PropertyContext { EntityType = entityContext }, scan,
                     cancellationToken, parameterEntities, unrootedParameters,
                     locals.DispatchType,
-                    isLocalFunction ? locals : null,
+                    // The caller's locals evaluate bound arguments: a helper in
+                    // another file cannot resolve caller-tree expressions with
+                    // its own semantic model.
+                    locals,
                     isLocalFunction ? invocation.SpanStart : -1,
                     typeSubstitutions, parameterBindings);
             }
@@ -1666,7 +1692,54 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         return name is "HasPrecision" or "HasColumnType" or "HasConversion" or
             "HavePrecision" or "HaveColumnType" or "HaveConversion" or
             "SetPrecision" or "SetScale" or "SetColumnType" or
-            "SetValueConverter" or "SetProviderClrType";
+            "SetValueConverter" or "SetProviderClrType" or
+            "HasAnnotation" or "SetAnnotation";
+    }
+
+    /// <summary>
+    /// The facet an annotation key writes: "Precision"/"Scale" are the core
+    /// annotation names; "Relational:ColumnType" is the relational one. Null
+    /// when the key configures something unrelated.
+    /// </summary>
+    private static string? AnnotationFacet(string? key)
+    {
+        return key switch
+        {
+            "Precision" => "precision",
+            "Scale" => "scale",
+            "Relational:ColumnType" => "columntype",
+            _ => null
+        };
+    }
+
+    /// <summary>
+    /// The annotation key of a HasAnnotation/SetAnnotation call: the first
+    /// positional argument, or the name:/annotation: named argument.
+    /// </summary>
+    private static string? ExtractAnnotationKey(
+        InvocationExpressionSyntax invocation,
+        SemanticModel semanticModel,
+        CancellationToken cancellationToken)
+    {
+        var arguments = invocation.ArgumentList.Arguments;
+        ExpressionSyntax? keyArgument = null;
+        foreach (var candidate in arguments)
+        {
+            if (candidate.NameColon?.Name.Identifier.Text is "name" or "annotation")
+            {
+                keyArgument = candidate.Expression;
+                break;
+            }
+        }
+
+        keyArgument ??= arguments.Count > 0 && arguments[0].NameColon == null
+            ? arguments[0].Expression
+            : null;
+        if (keyArgument == null)
+            return null;
+
+        var constant = semanticModel.GetConstantValue(keyArgument, cancellationToken);
+        return constant.HasValue ? constant.Value as string : null;
     }
 
     private static string[] GetConfigurationFacets(string? methodName,
@@ -1701,7 +1774,43 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             cancellationToken);
         var methodName = (invocation.Expression as MemberAccessExpressionSyntax)?.Name.Identifier.Text ??
                          (invocation.Expression as IdentifierNameSyntax)?.Identifier.Text;
+
+        // HasAnnotation("Precision", 18) writes the same annotation the fluent
+        // setter does; unrelated annotation keys configure nothing we track.
+        if (methodName is "HasAnnotation" or "SetAnnotation")
+        {
+            var facet = AnnotationFacet(ExtractAnnotationKey(invocation,
+                locals.SemanticModel, cancellationToken));
+            if (facet == null)
+                return;
+
+            // HasAnnotation("Precision", null) removes the annotation.
+            var valueArgument = invocation.ArgumentList.Arguments.Count >= 2
+                ? invocation.ArgumentList.Arguments[1].Expression
+                : null;
+            if (valueArgument != null &&
+                locals.SemanticModel.GetConstantValue(valueArgument, cancellationToken) is
+                    { HasValue: true, Value: null })
+                removesConfiguration = true;
+
+            RecordConfiguredPropertyFacets(invocation, locals, scan,
+                removesConfiguration, new[] { facet }, cancellationToken);
+            return;
+        }
+
         var facets = GetConfigurationFacets(methodName, invocation);
+        RecordConfiguredPropertyFacets(invocation, locals, scan,
+            removesConfiguration, facets, cancellationToken);
+    }
+
+    private static void RecordConfiguredPropertyFacets(
+        InvocationExpressionSyntax invocation,
+        BuilderLocals locals,
+        ConfigurationScan scan,
+        bool removesConfiguration,
+        string[] facets,
+        CancellationToken cancellationToken)
+    {
 
         // Precision set on model metadata (b.Model.GetEntityTypes() iteration with
         // p.SetPrecision(18)/SetScale(4)/SetColumnType on IMutableProperty) configures
@@ -4382,7 +4491,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     // A factory parameter bound to a call-site argument: the
                     // argument's rootedness in the caller's scope decides.
                     if (ParameterArguments?.TryGetValue(parameter, out var boundArgument) == true)
-                        return IsArgumentRooted(boundArgument, modelBuilderOnly);
+                        return IsArgumentRooted(boundArgument, modelBuilderOnly, visiting);
 
 
                     // A parameter bound by the supplying call site (a stored
@@ -4557,7 +4666,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         /// Whether a factory-call argument is rooted, evaluated in the caller's
         /// scope (the enclosing locals when this scope is a factory body).
         /// </summary>
-        private bool IsArgumentRooted(ExpressionSyntax argument, bool modelBuilderOnly)
+        private bool IsArgumentRooted(
+            ExpressionSyntax argument,
+            bool modelBuilderOnly,
+            HashSet<ISymbol> visiting)
         {
             var evaluator = EnclosingLocals ?? this;
             var root = ExtractRootIdentifier(argument);
@@ -4566,8 +4678,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             var symbol = evaluator.SemanticModel.GetSymbolInfo(root, evaluator.CancellationToken)
                 .Symbol;
-            return evaluator.IsRooted(symbol, argument.SpanStart, modelBuilderOnly,
-                new HashSet<ISymbol>(SymbolEqualityComparer.Default), root);
+            // Resolve the argument against the state BEFORE its own position:
+            // in modelBuilder = Identity(modelBuilder) the enclosing assignment
+            // is recorded at the RHS start, so resolving at argument.SpanStart
+            // sees the assignment as already-reaching and re-enters the same
+            // factory forever.
+            return evaluator.IsRooted(symbol, argument.SpanStart - 1, modelBuilderOnly,
+                visiting, root);
         }
 
 

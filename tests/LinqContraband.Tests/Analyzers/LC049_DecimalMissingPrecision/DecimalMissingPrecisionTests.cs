@@ -87,8 +87,14 @@ namespace Microsoft.EntityFrameworkCore
         public Microsoft.EntityFrameworkCore.Metadata.IMutableModel Model => null;
     }
 
+    public class ConventionsSetBuilder
+    {
+        public void Add(Func<object, object> convention) {}
+    }
+
     public class ModelConfigurationBuilder
     {
+        public ConventionsSetBuilder Conventions => new ConventionsSetBuilder();
         public PropertiesConfigurationBuilder<T> Properties<T>() => new PropertiesConfigurationBuilder<T>();
         public PropertiesConfigurationBuilder<object> Properties(Type type) => new PropertiesConfigurationBuilder<object>();
         public void IgnoreAny<T>() {}
@@ -181,6 +187,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
         public PropertyBuilder HasMaxLength(int maxLength) => this;
         public PropertyBuilder IsRequired() => this;
         public PropertyBuilder HasDefaultValue(object value) => this;
+        public PropertyBuilder HasAnnotation(string name, object value) => this;
         public Microsoft.EntityFrameworkCore.Metadata.IMutableProperty Metadata => null;
     }
 }
@@ -10505,6 +10512,185 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
     {
         [Precision(18, 4)]
         public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_SelfAssignmentFactoryCall()
+    {
+        // modelBuilder = Identity(modelBuilder) resolves the argument against
+        // the pre-assignment state; the factory must not re-enter itself.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        private static ModelBuilder Identity(ModelBuilder b) => b;
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder = Identity(modelBuilder);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_CrossFileHelperPropertyName()
+    {
+        // The helper lives in another file: its propertyName parameter binds
+        // the caller's nameof(Order.Price) argument.
+        var test = new Microsoft.CodeAnalysis.CSharp.Testing.CSharpAnalyzerTest<
+            LinqContraband.Analyzers.LC049_DecimalMissingPrecision.DecimalMissingPrecisionAnalyzer,
+            Microsoft.CodeAnalysis.Testing.Verifiers.XUnitVerifier>();
+
+        test.TestState.Sources.Add(Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            OrderConfiguration.ConfigureMoney(modelBuilder.Entity<Order>(), nameof(Order.Price));
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}");
+
+        test.TestState.Sources.Add(Usings + @"
+    public static class OrderConfiguration
+    {
+        public static void ConfigureMoney(EntityTypeBuilder<Order> builder, string propertyName)
+        {
+            builder.Property<decimal>(propertyName).HasPrecision(18, 4);
+        }
+    }
+");
+
+        await test.RunAsync();
+    }
+
+    [Fact]
+    public async Task TestInnocent_RegisteredConventionIsOpaque()
+    {
+        // Conventions.Add registers a convention EF runs at model
+        // finalization; its configuration is opaque to the scan.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            configurationBuilder.Conventions.Add(_ => new DecimalPrecisionConvention());
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+        }
+    }
+
+    public class DecimalPrecisionConvention {}
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_OwnedRegistrationWithoutNavigation()
+    {
+        // Owned<Money>() registers a convention only: with no navigation
+        // mapping it, EF creates no owned entity and no columns.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Owned<Money>();
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+    }
+
+    [EntityTypeConfiguration<MoneyConfiguration, Money>]
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
+
+    public class MoneyConfiguration : IEntityTypeConfiguration<Money>
+    {
+        public void Configure(EntityTypeBuilder<Money> builder) {}
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_PrecisionAnnotation()
+    {
+        // HasAnnotation(""Precision"", 18) writes the same annotation the
+        // fluent setter does.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price)
+                .HasAnnotation(""Precision"", 18)
+                .HasAnnotation(""Scale"", 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_RemovedPrecisionAnnotation()
+    {
+        // HasAnnotation(""Precision"", null) removes the annotation: the
+        // property falls back to the implicit decimal(18,2) mapping.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Property(o => o.Price)
+                .HasAnnotation(""Precision"", null);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
     }
 }";
 
