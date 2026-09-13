@@ -322,6 +322,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         foreach (var invocation in invocations)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            scan.CurrentPosition = invocation.SpanStart;
             // Bodies that never execute (uninvoked local functions, lambdas stored in
             // unreferenced locals) configure nothing.
             if (!locals.IsExecuted(invocation))
@@ -414,8 +415,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         var navigation = ExtractNavigationName(invocation, locals.SemanticModel,
                             cancellationToken);
                         if (owner.Type != null && navigation != null)
-                            scan.ExplicitOwnedNavigations.Add(
-                                owner.Type.ToDisplayString() + "|" + navigation);
+                        {
+                            var navigationKey = owner.Type.ToDisplayString() + "|" + navigation;
+                            scan.ExplicitOwnedNavigations.Add(navigationKey);
+                            if (!scan.OwnedNavigationPositions.ContainsKey(navigationKey))
+                                scan.OwnedNavigationPositions[navigationKey] =
+                                    invocation.SpanStart;
+                        }
                     }
 
                     // A method-group callback (OwnsOne(o => o.Total, ConfigureOwned))
@@ -603,6 +609,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 case "SetPrecision":
                 case "SetScale":
                 case "SetColumnType":
+                case "SetValueConverter":
+                case "SetProviderClrType":
                     RecordConfiguredProperty(invocation, locals, scan, cancellationToken);
                     break;
 
@@ -1628,7 +1636,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     {
         return name is "HasPrecision" or "HasColumnType" or "HasConversion" or
             "HavePrecision" or "HaveColumnType" or "HaveConversion" or
-            "SetPrecision" or "SetScale" or "SetColumnType";
+            "SetPrecision" or "SetScale" or "SetColumnType" or
+            "SetValueConverter" or "SetProviderClrType";
     }
 
     private static string[] GetConfigurationFacets(string? methodName,
@@ -1645,7 +1654,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             "SetPrecision" => new[] { "precision" },
             "SetScale" => new[] { "scale" },
             "HasColumnType" or "SetColumnType" or "HaveColumnType" => new[] { "columntype" },
-            "HasConversion" or "HaveConversion" => new[] { "conversion" },
+            "HasConversion" or "HaveConversion" or "SetValueConverter" or
+                "SetProviderClrType" => new[] { "conversion" },
             _ => new[] { "fluent" }
         };
     }
@@ -1931,6 +1941,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             {
                 scan.ConfiguredFacets.Remove(key + "|" + facet);
                 scan.RemovedFacets.Add(key + "|" + facet);
+                scan.FacetWritePositions[key + "|" + facet] = scan.CurrentPosition;
             }
 
             if (!HasAnyConfiguredFacet(scan, key))
@@ -1975,6 +1986,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 {
                     scan.ConfiguredFacets.Remove(key + "|" + facet);
                     scan.RemovedFacets.Add(key + "|" + facet);
+                    scan.FacetWritePositions[key + "|" + facet] = scan.CurrentPosition;
                 }
 
                 if (!HasAnyConfiguredFacet(scan, key))
@@ -2383,125 +2395,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             }
             else
             {
-                var entityPrefix = target.Type.ToDisplayString() + "|";
-                if (removesConfiguration)
-                {
-                    foreach (var facet in facets)
-                        scan.ConfiguredEntityFacets.Remove(entityPrefix + facet);
-                    if (!scan.ConfiguredEntityFacets.Any(f =>
-                            f.StartsWith(entityPrefix, StringComparison.Ordinal)))
-                        scan.ConfiguredEntityDecimals.Remove(target.Type);
-
-                    // The iteration removes the facet from every decimal property
-                    // of the entity — including attribute-configured ones whose
-                    // key was never in ConfiguredProperties. GetMembers()
-                    // excludes inherited members; walk the chain so inherited
-                    // properties are covered. RecordConfigurationRemoval
-                    // propagates each removal to entities sharing the mapped
-                    // property (Entity<Base>().Metadata clears Derived's view
-                    // of the shared column too).
-                    var memberContext = new PropertyContext
-                        { EntityType = target.Type, IsShared = target.IsShared };
-                    var currentType = target.Type;
-                    while (currentType != null &&
-                           currentType.SpecialType != SpecialType.System_Object)
-                    {
-                        foreach (var member in currentType.GetMembers().OfType<IPropertySymbol>())
-                        {
-                            if (member.IsStatic || !IsDecimal(member.Type))
-                                continue;
-
-                            if (target.IsShared)
-                            {
-                                // A shared-type entity has no declaring CLR
-                                // type to propagate through; record locally.
-                                var sharedKey = GetPropertyKey(target.Type, member.Name);
-                                foreach (var facet in facets)
-                                {
-                                    scan.ConfiguredFacets.Remove(sharedKey + "|" + facet);
-                                    scan.RemovedFacets.Add(sharedKey + "|" + facet);
-                                }
-
-                                if (!HasAnyConfiguredFacet(scan, sharedKey))
-                                    scan.ConfiguredProperties.Remove(sharedKey);
-                            }
-                            else
-                            {
-                                RecordConfigurationRemoval(scan, memberContext,
-                                    member.Name, facets);
-                            }
-                        }
-
-                        currentType = currentType.BaseType;
-                    }
-                }
-                else
-                {
-                    foreach (var facet in facets)
-                        scan.ConfiguredEntityFacets.Add(entityPrefix + facet);
-                    scan.ConfiguredEntityDecimals.Add(target.Type);
-
-                    // A bulk setter restores facets an earlier per-property
-                    // removal cleared; the stale removal markers must go.
-                    var restored = new HashSet<string>(
-                        scan.RemovedFacets
-                            .Where(k => k.StartsWith(entityPrefix, StringComparison.Ordinal))
-                            .Select(k => k.Substring(0, k.LastIndexOf('|'))),
-                        StringComparer.Ordinal);
-                    var currentType = target.Type;
-                    while (currentType != null &&
-                           currentType.SpecialType != SpecialType.System_Object)
-                    {
-                        foreach (var member in currentType.GetMembers().OfType<IPropertySymbol>())
-                        {
-                            if (member.IsStatic || !IsDecimal(member.Type))
-                                continue;
-
-                            restored.Add(GetPropertyKey(target.Type, member.Name));
-                            if (!SymbolEqualityComparer.Default.Equals(currentType, target.Type) &&
-                                IsTypeInModel(scan, currentType, scan.ModelEntities) &&
-                                !PathCrossesDetached(scan, target.Type, currentType))
-                                restored.Add(GetPropertyKey(currentType, member.Name));
-
-                            // EF shares the mapped property across the
-                            // hierarchy: restoring on Base clears Derived's
-                            // removal markers for the same member too.
-                            var memberDeclaredOn = member.ContainingType;
-                            if (memberDeclaredOn != null &&
-                                IsTypeInModel(scan, memberDeclaredOn, scan.ModelEntities))
-                            {
-                                foreach (var candidate in scan.ModelEntities)
-                                {
-                                    if (SymbolEqualityComparer.Default.Equals(
-                                            candidate, target.Type) ||
-                                        SymbolEqualityComparer.Default.Equals(
-                                            candidate, currentType) ||
-                                        PathCrossesDetached(scan, candidate, memberDeclaredOn) ||
-                                        !SymbolEqualityComparer.Default.Equals(
-                                            FindPropertyDeclaringType(candidate, member.Name),
-                                            memberDeclaredOn))
-                                        continue;
-
-                                    restored.Add(GetPropertyKey(candidate, member.Name));
-                                }
-                            }
-                        }
-
-                        currentType = currentType.BaseType;
-                    }
-
-                    foreach (var key in restored)
-                    {
-                        foreach (var facet in facets)
-                        {
-                            scan.RemovedFacets.Remove(key + "|" + facet);
-                            // An entity-wide setter after a model-wide removal
-                            // restores the facet for this entity's properties.
-                            if (scan.GlobalRemovedFacets.Contains(facet))
-                                scan.GloballyRestoredFacets.Add(key + "|" + facet);
-                        }
-                    }
-                }
+                RecordEntityMetadataWrite(scan, target, facets, removesConfiguration);
             }
             return;
         }
@@ -2534,17 +2428,21 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         }
         if (modelWideFilter != null)
         {
-            if (removesConfiguration)
+            // The write is replayed onto owned usages discovered after the
+            // scan — only those registered before this invocation ran.
+            scan.ModelWideMetadataWrites.Add(
+                (invocation.SpanStart, modelWideFilter, facets, removesConfiguration));
+
+            // The iteration touches every entity type already in the model —
+            // entities added by later Entity<T>() calls are not covered.
+            foreach (var entity in scan.ModelEntities)
             {
-                foreach (var entity in scan.ModelEntities)
-                {
-                    var removalContext = new PropertyContext { EntityType = entity };
-                    RecordConfigurationRemoval(scan, removalContext, modelWideFilter, facets);
-                }
-            }
-            else
-            {
-                scan.AmbiguousConfiguredNames.Add(modelWideFilter);
+                var entityContext = new PropertyContext { EntityType = entity };
+                if (removesConfiguration)
+                    RecordConfigurationRemoval(scan, entityContext, modelWideFilter, facets);
+                else
+                    RecordConfiguration(scan, entityContext, modelWideFilter,
+                        configured: true, facets);
             }
 
             return;
@@ -2557,32 +2455,175 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return;
 
         // An unfiltered model-wide iteration (GetEntityTypes() → GetProperties()
-        // → SetPrecision(...)) writes the facet on every decimal property.
-        // Write order decides: a removal clears the facet globally and undoes
-        // earlier global sets; a set records the facet globally and undoes an
-        // earlier global removal. Per-property removals still defeat the set.
+        // → SetPrecision(...)) writes the facet on every decimal property of
+        // every entity type currently in the model. Entities mapped by later
+        // Entity<T>() calls are not covered.
+        scan.ModelWideMetadataWrites.Add(
+            (invocation.SpanStart, null, facets, removesConfiguration));
+        foreach (var entity in scan.ModelEntities)
+            RecordEntityMetadataWrite(scan, new EntityTarget(entity), facets,
+                removesConfiguration);
+    }
+
+    /// <summary>
+    /// Replays a model-wide metadata write onto an owned usage registered
+    /// before the write ran. Facet writes made after the event (tracked in
+    /// <see cref="ConfigurationScan.FacetWritePositions"/>) win over it.
+    /// </summary>
+    private static void ApplyModelWideWrite(
+        ConfigurationScan scan,
+        PropertyContext context,
+        string propertyName,
+        string[] facets,
+        bool removes,
+        int position)
+    {
+        var key = context.IsOwned
+            ? GetOwnedPropertyKey(context.OwnedOwner!, context.OwnedNavigation!, propertyName)
+            : GetPropertyKey(context.EntityType!, propertyName);
+        var applicable = facets.Where(facet =>
+                !scan.FacetWritePositions.TryGetValue(key + "|" + facet, out var w) ||
+                w <= position)
+            .ToArray();
+        if (applicable.Length == 0)
+            return;
+
+        var savedPosition = scan.CurrentPosition;
+        scan.CurrentPosition = position;
+        if (removes)
+            RecordConfigurationRemoval(scan, context, propertyName, applicable);
+        else
+            RecordConfiguration(scan, context, propertyName, configured: true, applicable);
+        scan.CurrentPosition = savedPosition;
+    }
+
+    /// <summary>
+    /// An unfiltered GetProperties() iteration over one entity's metadata:
+    /// a removal clears the facet on every decimal member (including inherited
+    /// ones shared with mapped derived entities); a set marks the entity's
+    /// decimals configured and restores facets earlier removals cleared.
+    /// </summary>
+    private static void RecordEntityMetadataWrite(
+        ConfigurationScan scan,
+        EntityTarget target,
+        string[] facets,
+        bool removesConfiguration)
+    {
+        var entityPrefix = target.Type!.ToDisplayString() + "|";
         if (removesConfiguration)
         {
             foreach (var facet in facets)
+                scan.ConfiguredEntityFacets.Remove(entityPrefix + facet);
+            if (!scan.ConfiguredEntityFacets.Any(f =>
+                    f.StartsWith(entityPrefix, StringComparison.Ordinal)))
+                scan.ConfiguredEntityDecimals.Remove(target.Type);
+
+            // The iteration removes the facet from every decimal property
+            // of the entity — including attribute-configured ones whose
+            // key was never in ConfiguredProperties. GetMembers()
+            // excludes inherited members; walk the chain so inherited
+            // properties are covered. RecordConfigurationRemoval
+            // propagates each removal to entities sharing the mapped
+            // property (Entity<Base>().Metadata clears Derived's view
+            // of the shared column too).
+            var memberContext = new PropertyContext
+                { EntityType = target.Type, IsShared = target.IsShared };
+            var currentType = target.Type;
+            while (currentType != null &&
+                   currentType.SpecialType != SpecialType.System_Object)
             {
-                scan.GlobalRemovedFacets.Add(facet);
-                scan.GlobalDecimalFacets.Remove(facet);
-                scan.GlobalNullableDecimalFacets.Remove(facet);
-                // A later global removal supersedes earlier per-property
-                // restorations of the same facet.
-                RemoveKeysWithSuffix(scan.GloballyRestoredFacets, "|" + facet);
+                foreach (var member in currentType.GetMembers().OfType<IPropertySymbol>())
+                {
+                    if (member.IsStatic || !IsDecimal(member.Type))
+                        continue;
+
+                    if (target.IsShared)
+                    {
+                        // A shared-type entity has no declaring CLR
+                        // type to propagate through; record locally.
+                        var sharedKey = GetPropertyKey(target.Type, member.Name);
+                        foreach (var facet in facets)
+                        {
+                            scan.ConfiguredFacets.Remove(sharedKey + "|" + facet);
+                            scan.RemovedFacets.Add(sharedKey + "|" + facet);
+                        }
+
+                        if (!HasAnyConfiguredFacet(scan, sharedKey))
+                            scan.ConfiguredProperties.Remove(sharedKey);
+                    }
+                    else
+                    {
+                        RecordConfigurationRemoval(scan, memberContext,
+                            member.Name, facets);
+                    }
+                }
+
+                currentType = currentType.BaseType;
             }
         }
         else
         {
             foreach (var facet in facets)
+                scan.ConfiguredEntityFacets.Add(entityPrefix + facet);
+            scan.ConfiguredEntityDecimals.Add(target.Type);
+
+            // A bulk setter restores facets an earlier per-property
+            // removal cleared; the stale removal markers must go.
+            var restored = new HashSet<string>(
+                scan.RemovedFacets
+                    .Where(k => k.StartsWith(entityPrefix, StringComparison.Ordinal))
+                    .Select(k => k.Substring(0, k.LastIndexOf('|'))),
+                StringComparer.Ordinal);
+            var currentType = target.Type;
+            while (currentType != null &&
+                   currentType.SpecialType != SpecialType.System_Object)
             {
-                scan.GlobalDecimalFacets.Add(facet);
-                scan.GlobalNullableDecimalFacets.Add(facet);
-                scan.GlobalRemovedFacets.Remove(facet);
-                // The bulk write supersedes earlier per-property removals of
-                // the facet: EF applies writes in order.
-                RemoveKeysWithSuffix(scan.RemovedFacets, "|" + facet);
+                foreach (var member in currentType.GetMembers().OfType<IPropertySymbol>())
+                {
+                    if (member.IsStatic || !IsDecimal(member.Type))
+                        continue;
+
+                    restored.Add(GetPropertyKey(target.Type, member.Name));
+                    if (!SymbolEqualityComparer.Default.Equals(currentType, target.Type) &&
+                        IsTypeInModel(scan, currentType, scan.ModelEntities) &&
+                        !PathCrossesDetached(scan, target.Type, currentType))
+                        restored.Add(GetPropertyKey(currentType, member.Name));
+
+                    // EF shares the mapped property across the
+                    // hierarchy: restoring on Base clears Derived's
+                    // removal markers for the same member too.
+                    var memberDeclaredOn = member.ContainingType;
+                    if (memberDeclaredOn != null &&
+                        IsTypeInModel(scan, memberDeclaredOn, scan.ModelEntities))
+                    {
+                        foreach (var candidate in scan.ModelEntities)
+                        {
+                            if (SymbolEqualityComparer.Default.Equals(
+                                    candidate, target.Type) ||
+                                SymbolEqualityComparer.Default.Equals(
+                                    candidate, currentType) ||
+                                PathCrossesDetached(scan, candidate, memberDeclaredOn) ||
+                                !SymbolEqualityComparer.Default.Equals(
+                                    FindPropertyDeclaringType(candidate, member.Name),
+                                    memberDeclaredOn))
+                                continue;
+
+                            restored.Add(GetPropertyKey(candidate, member.Name));
+                        }
+                    }
+                }
+
+                currentType = currentType.BaseType;
+
+            }
+
+            foreach (var key in restored)
+            {
+                foreach (var facet in facets)
+                {
+                    scan.RemovedFacets.Remove(key + "|" + facet);
+                    scan.FacetWritePositions[key + "|" + facet] = scan.CurrentPosition;
+                }
             }
         }
     }
@@ -2797,8 +2838,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 {
                     scan.ConfiguredFacets.Add(key + "|" + facet);
                     scan.RemovedFacets.Remove(key + "|" + facet);
-                    if (scan.GlobalRemovedFacets.Contains(facet))
-                        scan.GloballyRestoredFacets.Add(key + "|" + facet);
+                    scan.FacetWritePositions[key + "|" + facet] = scan.CurrentPosition;
                 }
             // Ignore discards earlier configuration; a later explicit Property()
             // mapping (RecordIncludedProperty) restores it without the precision.
@@ -2818,10 +2858,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 {
                     scan.ConfiguredFacets.Add(key + "|" + facet);
                     scan.RemovedFacets.Remove(key + "|" + facet);
-                    // A property-level call after a model-wide removal restores
-                    // the facet: EF applies writes in order.
-                    if (scan.GlobalRemovedFacets.Contains(facet))
-                        scan.GloballyRestoredFacets.Add(key + "|" + facet);
+                    scan.FacetWritePositions[key + "|" + facet] = scan.CurrentPosition;
                 }
             else
             {
@@ -4914,7 +4951,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 return qualifiedContext;
             }
 
-            var resolution = locals.ResolveLocal(rootSymbol, propertyCall.SpanStart);
+            var resolution = locals.ResolveLocal(rootSymbol!, propertyCall.SpanStart);
             var resolved = ToPropertyContext(resolution);
             if (resolved != null)
                 return resolved;
@@ -5155,6 +5192,55 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         BuilderLocals locals,
         CancellationToken cancellationToken)
     {
+        var callArguments = callSite.ArgumentList?.Arguments;
+        var parameters = factory.Parameters;
+
+        // A generic factory (GetBuilder<T>(b) returning b.Entity<T>()) resolves
+        // its type parameters through the constructed call's type arguments.
+        Dictionary<ITypeParameterSymbol, ITypeSymbol>? typeSubstitutions = null;
+        if (factory is { IsGenericMethod: true } &&
+            factory.TypeParameters.Length == factory.TypeArguments.Length)
+        {
+            typeSubstitutions = new Dictionary<ITypeParameterSymbol, ITypeSymbol>(
+                SymbolEqualityComparer.Default);
+            for (var i = 0; i < factory.TypeParameters.Length; i++)
+            {
+                var typeArgument = factory.TypeArguments[i];
+                var hops = 0;
+                while (typeArgument is ITypeParameterSymbol parameter &&
+                       locals.TypeSubstitutions != null &&
+                       locals.TypeSubstitutions.TryGetValue(
+                           parameter.OriginalDefinition, out var outer) &&
+                       hops++ < 8)
+                {
+                    typeArgument = outer;
+                }
+
+                typeSubstitutions[factory.TypeParameters[i]] = typeArgument;
+            }
+        }
+
+        // Bind each factory parameter to its call-site argument so a returned
+        // b.Entity<T>() sees the caller's builder argument.
+        Dictionary<ISymbol, ExpressionSyntax>? bindings = null;
+        if (callArguments != null)
+        {
+            bindings = new Dictionary<ISymbol, ExpressionSyntax>(
+                SymbolEqualityComparer.Default);
+            for (var i = 0; i < parameters.Length; i++)
+            {
+                var named = callArguments.Value.FirstOrDefault(a =>
+                    a.NameColon?.Name.Identifier.Text == parameters[i].Name);
+                var argument = named?.Expression ??
+                    (i < callArguments.Value.Count &&
+                     callArguments.Value[i].NameColon == null
+                        ? callArguments.Value[i].Expression
+                        : null);
+                if (argument != null)
+                    bindings[parameters[i]] = argument;
+            }
+        }
+
         foreach (var syntaxRef in factory.DeclaringSyntaxReferences)
         {
             var declaration = syntaxRef.GetSyntax(cancellationToken);
@@ -5165,6 +5251,13 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var calleeModel = declaration.SyntaxTree == locals.SemanticModel.SyntaxTree
                 ? locals.SemanticModel
                 : locals.CompilationModel.Compilation.GetSemanticModel(declaration.SyntaxTree);
+
+            var calleeLocals = new BuilderLocals(declaration, locals.CompilationModel,
+                locals.DefaultContext, locals.Scan, calleeModel, cancellationToken,
+                dispatchType: locals.DispatchType, enclosingLocals: locals,
+                enclosingCallSite: callSite.SpanStart,
+                typeSubstitutions: typeSubstitutions,
+                parameterArguments: bindings);
 
             var returns = declaration.DescendantNodes()
                 .OfType<ReturnStatementSyntax>()
@@ -5195,7 +5288,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     if (navigation != null && ownerCall != null)
                     {
                         var owner = ResolveEntityTypeArgument(ownerCall,
-                            locals.CompilationModel, calleeModel, cancellationToken);
+                            locals.CompilationModel, calleeModel, cancellationToken,
+                            calleeLocals);
                         if (owner.Type != null)
                         {
                             return new PropertyContext
@@ -5215,7 +5309,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 if (entityCall != null)
                 {
                     var target = ResolveEntityTypeArgument(entityCall,
-                        locals.CompilationModel, calleeModel, cancellationToken);
+                        locals.CompilationModel, calleeModel, cancellationToken,
+                        calleeLocals);
                     if (target.Type != null)
                     {
                         return new PropertyContext
@@ -5417,16 +5512,21 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         semanticModel, cancellationToken, locals));
                 }
 
-                // modelBuilder.Entity("Namespace.Order"): EF binds a string name to a
-                // CLR type only on an exact full-name match; otherwise it is a
-                // shared-type entity whose configuration touches no CLR property.
-                // Constants (nameof, const fields) resolve the same way.
+                // modelBuilder.Entity("Namespace.Order"): EF binds a string name
+                // to a CLR type only when that entity is ALREADY in the model —
+                // otherwise it creates a shared-type (property-bag) entity whose
+                // configuration touches no CLR property.
                 if (semanticModel.GetConstantValue(argument, cancellationToken) is
                     { HasValue: true, Value: string entityName })
                 {
                     var exact = compilationModel.FindTypeByNameExact(entityName,
                         cancellationToken);
-                    return new EntityTarget(exact, isShared: exact == null);
+                    var mapped = exact != null && locals != null &&
+                        (locals.Scan.ModelEntities.Contains(exact) ||
+                         locals.Scan.ExplicitEntities.Contains(exact))
+                        ? exact
+                        : null;
+                    return new EntityTarget(mapped, isShared: mapped == null);
                 }
             }
         }

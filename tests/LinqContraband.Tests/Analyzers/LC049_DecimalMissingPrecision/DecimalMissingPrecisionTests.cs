@@ -117,6 +117,8 @@ namespace Microsoft.EntityFrameworkCore.Metadata
         void SetPrecision(int? precision);
         void SetScale(int? scale);
         void SetColumnType(string value);
+        void SetValueConverter(object converter);
+        void SetProviderClrType(Type type);
     }
 }
 
@@ -9949,6 +9951,118 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
 
     public class Money : BaseMoney
     {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_GenericFactoryEntityResolution()
+    {
+        // GetBuilder<T>(b).Entity<T>() binds T to Order through the call's
+        // type argument: the returned builder configures Order.
+        var test = Usings + Mocks + @"
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            GetBuilder<Order>(modelBuilder).Property(o => o.Price).HasPrecision(18, 4);
+        }
+        private static EntityTypeBuilder<T> GetBuilder<T>(ModelBuilder b) where T : class => b.Entity<T>();
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_ModelWideIterationDoesNotCoverLaterEntity()
+    {
+        // GetEntityTypes() returns only entity types already in the model:
+        // Invoice is added by Entity<Invoice>() after the loop, so its
+        // decimals are not configured by it.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                    p.SetPrecision(18);
+            }
+            modelBuilder.Entity<Invoice>();
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Total|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_MetadataValueConverter()
+    {
+        // p.SetValueConverter(...) on IMutableProperty supplies a conversion —
+        // no decimal column exists to warn about.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                    p.SetValueConverter(new object());
+            }
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_StringEntityNameDoesNotBindClrType()
+    {
+        // Entity(""Order"") creates a shared-type entity named Order — it does
+        // not bind to the CLR type TestNamespace.Order, so configuring it
+        // leaves Order.Price unconfigured.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity(""Order"").Property(""Price"").HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
     }
 }";
 

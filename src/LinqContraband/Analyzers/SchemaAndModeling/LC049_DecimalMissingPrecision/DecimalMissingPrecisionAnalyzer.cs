@@ -231,6 +231,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
 
                     scan.AddOwnedUsage(ownedType, entity, property.Name);
+                    ReplayModelWideWrites(scan, ownedType, entity, property.Name);
                     if (entityTypes.Add(ownedType))
                         queue.Enqueue(ownedType);
                 }
@@ -239,6 +240,63 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             }
         }
     }
+    /// <summary>
+    /// Applies each model-wide metadata write (Model.GetEntityTypes() →
+    /// GetProperties() → SetPrecision/SetScale/...) to an owned usage that was
+    /// registered before the write ran. Usages without a recorded position —
+    /// convention-discovered navigations — map at model finalization, after
+    /// every write, so no write covers them.
+    /// </summary>
+    private static void ReplayModelWideWrites(
+        ConfigurationScan scan,
+        INamedTypeSymbol ownedType,
+        INamedTypeSymbol owner,
+        string navigation)
+    {
+        if (scan.ModelWideMetadataWrites.Count == 0)
+            return;
+
+        var navigationKey = owner.ToDisplayString() + "|" + navigation;
+        var usagePosition = scan.OwnedNavigationPositions.TryGetValue(navigationKey,
+            out var position)
+            ? position
+            : int.MaxValue;
+        var usageContext = new PropertyContext
+            { OwnedOwner = owner, OwnedNavigation = navigation };
+
+        foreach (var (writePosition, filter, facets, removes) in
+                 scan.ModelWideMetadataWrites)
+        {
+            // The write ran before this usage was registered — the owned entity
+            // type was not in the model yet.
+            if (usagePosition > writePosition)
+                continue;
+
+            if (filter != null)
+            {
+                ApplyModelWideWrite(scan, usageContext, filter, facets, removes,
+                    writePosition);
+                continue;
+            }
+
+            var currentOwned = ownedType;
+            while (currentOwned != null &&
+                   currentOwned.SpecialType != SpecialType.System_Object)
+            {
+                foreach (var member in currentOwned.GetMembers().OfType<IPropertySymbol>())
+                {
+                    if (member.IsStatic || !IsDecimal(member.Type))
+                        continue;
+
+                    ApplyModelWideWrite(scan, usageContext, member.Name, facets,
+                        removes, writePosition);
+                }
+
+                currentOwned = currentOwned.BaseType;
+            }
+        }
+    }
+
 
     private static void CollectAttributeAppliedConfigurations(
         HashSet<INamedTypeSymbol> entityTypes,
@@ -604,9 +662,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     continue;
 
                 var allRemoved = typeFacets.Count > 0 && typeFacets.All(facet =>
-                    scan.RemovedFacets.Contains(usageKey + "|" + facet) ||
-                    (scan.GlobalRemovedFacets.Contains(facet) &&
-                     !scan.GloballyRestoredFacets.Contains(usageKey + "|" + facet)));
+                    scan.RemovedFacets.Contains(usageKey + "|" + facet));
                 if (allRemoved)
                     return false;
             }
@@ -642,9 +698,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             // facet the attribute supplies.
             var attributeCovered = attributeFacets.Length > 0 &&
                 !attributeFacets.All(facet =>
-                    scan.RemovedFacets.Contains(usageKey + "|" + facet) ||
-                    (scan.GlobalRemovedFacets.Contains(facet) &&
-                     !scan.GloballyRestoredFacets.Contains(usageKey + "|" + facet)));
+                    scan.RemovedFacets.Contains(usageKey + "|" + facet));
             if (attributeCovered)
                 continue;
 
@@ -657,9 +711,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 usageGlobalFacets.UnionWith(scan.GlobalNullableDecimalFacets);
             var conventionCovered = usageGlobalFacets.Count > 0 &&
                 !usageGlobalFacets.All(facet =>
-                    scan.RemovedFacets.Contains(usageKey + "|" + facet) ||
-                    (scan.GlobalRemovedFacets.Contains(facet) &&
-                     !scan.GloballyRestoredFacets.Contains(usageKey + "|" + facet)));
+                    scan.RemovedFacets.Contains(usageKey + "|" + facet));
             if (conventionCovered)
                 continue;
 
@@ -720,13 +772,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         if (!scan.ConfiguredProperties.Contains(key))
             return false;
 
-        // A model-wide removal clears the facets it names on owned columns too;
-        // a later usage-level call restores them.
-        return scan.GlobalRemovedFacets.Count == 0 ||
-            scan.ConfiguredFacets.Any(f =>
-                f.StartsWith(key + "|", System.StringComparison.Ordinal) &&
-                (!scan.GlobalRemovedFacets.Contains(f.Substring(key.Length + 1)) ||
-                 scan.GloballyRestoredFacets.Contains(f)));
+        return HasAnyConfiguredFacet(scan, key);
     }
 
     private static INamedTypeSymbol? FindNavigationDeclaringType(INamedTypeSymbol owner, string navigation)
@@ -877,11 +923,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                 var defeated = suppliedFacets.All(facet =>
                     scan.RemovedFacets.Contains(entityKey + "|" + facet) ||
                     (!detached &&
-                     scan.RemovedFacets.Contains(declaringKey + "|" + facet)) ||
-                    (scan.GlobalRemovedFacets.Contains(facet) &&
-                     !scan.GloballyRestoredFacets.Contains(entityKey + "|" + facet) &&
-                     (detached ||
-                      !scan.GloballyRestoredFacets.Contains(declaringKey + "|" + facet))));
+                     scan.RemovedFacets.Contains(declaringKey + "|" + facet)));
                 if (!defeated)
                     return true;
             }
@@ -1030,10 +1072,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         // markers on the declaring base do not apply to it.
         var detached = PathCrossesDetached(scan, entityType, declaringType);
         var removed = facetList.All(facet =>
-            (scan.GlobalRemovedFacets.Contains(facet) &&
-             !scan.GloballyRestoredFacets.Contains(entityKey + "|" + facet) &&
-             (detached ||
-              !scan.GloballyRestoredFacets.Contains(declaringKey + "|" + facet))) ||
             scan.RemovedFacets.Contains(entityKey + "|" + facet) ||
             (!detached && scan.RemovedFacets.Contains(declaringKey + "|" + facet)));
         if (removed)
@@ -1050,9 +1088,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
                 var key = GetOwnedPropertyKey(usage.Owner, usage.Navigation, propertyName);
                 if (facetList.All(facet =>
-                        scan.RemovedFacets.Contains(key + "|" + facet) ||
-                        (scan.GlobalRemovedFacets.Contains(facet) &&
-                         !scan.GloballyRestoredFacets.Contains(key + "|" + facet))))
+                        scan.RemovedFacets.Contains(key + "|" + facet)))
                     return true;
             }
         }
@@ -1069,14 +1105,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         if (!scan.ConfiguredProperties.Contains(key))
             return false;
 
-        // A model-wide removal (SetPrecision(null) over every entity's
-        // properties) clears the facets it names; a later property-level call
-        // restores them.
-        return scan.GlobalRemovedFacets.Count == 0 ||
-            scan.ConfiguredFacets.Any(f =>
-                f.StartsWith(key + "|", System.StringComparison.Ordinal) &&
-                (!scan.GlobalRemovedFacets.Contains(f.Substring(key.Length + 1)) ||
-                 scan.GloballyRestoredFacets.Contains(f)));
+        return HasAnyConfiguredFacet(scan, key);
     }
 
     private static bool HasNotMappedAttributeInChain(IPropertySymbol property)
@@ -1266,14 +1295,31 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         public HashSet<string> AmbiguousIncludedNames { get; } =
             new(System.StringComparer.Ordinal);
 
+        // Model-wide metadata iterations (Model.GetEntityTypes() →
+        // GetProperties() → SetPrecision(...)) apply to entity types already in
+        // the model. Owned usages are discovered after the scan, so each write
+        // is replayed onto usages registered before it.
+        public List<(int Position, string? Filter, string[] Facets, bool Removes)>
+            ModelWideMetadataWrites { get; } = new();
+
+        // The scan position of the last write to each property facet; a
+        // model-wide write replayed later yields to per-key writes made after it.
+        public Dictionary<string, int> FacetWritePositions { get; } =
+            new(System.StringComparer.Ordinal);
+
+        // OwnsOne/OwnsMany call positions by owner|navigation: a usage registered
+        // after a model-wide write is not covered by it. Implicit usages (no
+        // entry) are discovered at model finalization — after every write.
+        public Dictionary<string, int> OwnedNavigationPositions { get; } =
+            new(System.StringComparer.Ordinal);
+
+        // The invocation currently being processed; facet writes stamp it.
+        public int CurrentPosition { get; set; }
+
         // Iterating one entity's metadata (b.Entity<Order>().Metadata.GetProperties())
         // configures decimals for that entity only — not model-wide.
         public HashSet<INamedTypeSymbol> ConfiguredEntityDecimals { get; } =
             new(SymbolEqualityComparer.Default);
-        // Facets a property-level call reconfigured after a model-wide removal:
-        public HashSet<string> GloballyRestoredFacets { get; } =
-            new(System.StringComparer.Ordinal);
-
 
         // An explicit Entity<T>() call maps the entity even when the class carries
         // [NotMapped] — fluent configuration overrides the annotation.
@@ -1296,13 +1342,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         // ApplyConfiguration executes Configure again at each call site.
         public HashSet<(INamedTypeSymbol, INamedTypeSymbol?)> ScanningConfigs { get; } =
             new(ConfigTypeKeyComparer.Instance);
-
-        // An unfiltered model-wide metadata removal (GetEntityTypes() →
-        // GetProperties() → SetPrecision(null)) clears the facet on every
-        // decimal property.
-        public HashSet<string> GlobalRemovedFacets { get; } =
-            new(System.StringComparer.Ordinal);
-
 
         // configurationBuilder.IgnoreAny<T>() removes the CLR type from convention
         // mapping; no implicit column exists to warn about.
