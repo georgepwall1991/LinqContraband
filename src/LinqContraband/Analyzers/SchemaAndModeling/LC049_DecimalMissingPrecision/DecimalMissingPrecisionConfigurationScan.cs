@@ -295,7 +295,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         INamedTypeSymbol? dispatchType = null,
         BuilderLocals? enclosingLocals = null,
         int enclosingCallSite = -1,
-        IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? typeSubstitutions = null)
+        IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? typeSubstitutions = null,
+        IReadOnlyDictionary<ISymbol, ExpressionSyntax>? parameterArguments = null)
     {
         // DeclaringSyntaxReferences can point into a referenced compilation
         // (inherited hooks, configurations from another project); this
@@ -306,7 +307,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         var semanticModel = compilationModel.Compilation.GetSemanticModel(syntax.SyntaxTree);
         var locals = new BuilderLocals(syntax, compilationModel, defaultContext, scan,
             semanticModel, cancellationToken, parameterEntities, unrootedParameters,
-            dispatchType, enclosingLocals, enclosingCallSite, typeSubstitutions);
+            dispatchType, enclosingLocals, enclosingCallSite, typeSubstitutions,
+            parameterArguments);
 
         // EF evaluates fluent receivers before the outer call and executes
         // configuration callbacks during it: a.Ignore(x).Property(y) runs Ignore
@@ -1148,10 +1150,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             : null;
 
         // Map each builder argument to the helper parameter that receives it, so a
-        // shared helper configures the right entity per parameter.
-
         var entityConflict = false;
         var argumentIndex = 0;
+        // Every argument binds to its parameter — including non-builder
+        // arguments like a property name (ConfigureMoney(b, nameof(X.Price))).
+        Dictionary<ISymbol, ExpressionSyntax>? parameterBindings = null;
         foreach (var argument in invocation.ArgumentList.Arguments)
         {
             var expression = argument.Expression;
@@ -1167,6 +1170,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     }
                 }
             }
+
+            if (parameterIndex < parameters.Length)
+            {
+                parameterBindings ??= new Dictionary<ISymbol, ExpressionSyntax>(
+                    SymbolEqualityComparer.Default);
+                parameterBindings[parameters[parameterIndex]] = expression;
+            }
+
 
             var argumentRooted = locals.IsBuilderRootedExpression(expression);
             if (!argumentRooted)
@@ -1304,7 +1315,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     locals.DispatchType,
                     isLocalFunction ? locals : null,
                     isLocalFunction ? invocation.SpanStart : -1,
-                    typeSubstitutions);
+                    typeSubstitutions, parameterBindings);
             }
         }
         finally
@@ -2372,7 +2383,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         foreach (var member in currentOwned.GetMembers()
                                      .OfType<IPropertySymbol>())
                         {
-                            if (member.IsStatic || !IsDecimal(member.Type))
+                            if (member.IsStatic || !IsDecimal(member.Type) ||
+                                !IsMappedAtScanPoint(scan, ownedContext, member))
                                 continue;
                             if (removesConfiguration)
                                 RecordConfigurationRemoval(scan, ownedContext,
@@ -2559,7 +2571,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             {
                 foreach (var member in currentType.GetMembers().OfType<IPropertySymbol>())
                 {
-                    if (member.IsStatic || !IsDecimal(member.Type))
+                    if (member.IsStatic || !IsDecimal(member.Type) ||
+                        !IsMappedAtScanPoint(scan, memberContext, member))
                         continue;
 
                     if (target.IsShared)
@@ -2600,7 +2613,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             {
                 foreach (var member in currentType.GetMembers().OfType<IPropertySymbol>())
                 {
-                    if (member.IsStatic || !IsDecimal(member.Type))
+                    if (member.IsStatic || !IsDecimal(member.Type) ||
+                        !IsMappedAtScanPoint(scan, memberContext, member))
                         continue;
 
                     if (target.IsShared)
@@ -2649,6 +2663,30 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 currentType = currentType.BaseType;
             }
         }
+    }
+
+    /// <summary>
+    /// Whether a property is part of the entity's EF metadata at this point in
+    /// the scan: GetProperties() enumerates only mapped properties, so a bulk
+    /// write must skip members that are ignored, [NotMapped], or
+    /// convention-excluded without an explicit re-include.
+    /// </summary>
+    private static bool IsMappedAtScanPoint(
+        ConfigurationScan scan,
+        PropertyContext context,
+        IPropertySymbol member)
+    {
+        var key = context.IsOwned
+            ? GetOwnedPropertyKey(context.OwnedOwner!, context.OwnedNavigation!, member.Name)
+            : GetPropertyKey(context.EntityType!, member.Name);
+        if (scan.IgnoredProperties.Contains(key))
+            return false;
+
+        var excluded = HasNotMappedAttributeInChain(member) ||
+                       IsConventionIgnored(member.Type, scan);
+        return !excluded ||
+               scan.IncludedProperties.Contains(key) ||
+               scan.ConfiguredProperties.Contains(key);
     }
 
     /// <summary>
@@ -2892,6 +2930,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 scan.ConfiguredProperties.Remove(key);
                 scan.IncludedProperties.Remove(key);
                 RemoveKeysWithPrefix(scan.ConfiguredFacets, key + "|");
+                // Ignoring the property discards its mapping: a recreated
+                // Property() starts fresh, so stale removal markers must go.
+                RemoveKeysWithPrefix(scan.RemovedFacets, key + "|");
             }
         }
         else if (context.EntityType != null)
@@ -3601,6 +3642,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 case ParenthesizedExpressionSyntax parenthesized:
                     current = parenthesized.Expression;
                     continue;
+                // ((EntityTypeBuilder)b.Entity<Order>()).Property(...) — a
+                // reference cast preserves the receiver chain.
+                case CastExpressionSyntax cast:
+                    current = cast.Expression;
+                    continue;
                 case PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } suppression:
                     current = suppression.Operand;
                     continue;
@@ -3700,6 +3746,36 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 ? ExtractLastMemberName(storedExpression)
                 : null;
         }
+
+        // A helper parameter carries the caller's argument:
+        // ConfigureMoney(b.Entity<Order>(), nameof(Order.Price)) binds the
+        // name to the helper's propertyName parameter.
+        if (locals?.ParameterArguments != null &&
+            argument is IdentifierNameSyntax parameterIdentifier &&
+            semanticModel.GetSymbolInfo(parameterIdentifier, cancellationToken).Symbol
+                is IParameterSymbol nameParameter &&
+            locals.ParameterArguments.TryGetValue(nameParameter, out var boundName))
+        {
+            // The bound expression lives in the caller's tree — resolve it
+            // against that tree's semantic model.
+            var callerModel = boundName.SyntaxTree == semanticModel.SyntaxTree
+                ? semanticModel
+                : locals.CompilationModel.Compilation.GetSemanticModel(boundName.SyntaxTree);
+            var boundConstant = callerModel.GetConstantValue(boundName, cancellationToken);
+            if (boundConstant.HasValue && boundConstant.Value is string boundName2)
+                return boundName2;
+
+            var boundBody = boundName switch
+            {
+                SimpleLambdaExpressionSyntax simple => simple.Body,
+                ParenthesizedLambdaExpressionSyntax parenthesized => parenthesized.Body,
+                _ => (CSharpSyntaxNode?)null
+            };
+
+            if (boundBody is ExpressionSyntax boundExpression)
+                return ExtractLastMemberName(boundExpression);
+        }
+
 
         return null;
     }
@@ -5748,6 +5824,11 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     continue;
                 case ParenthesizedExpressionSyntax parenthesized:
                     current = parenthesized.Expression;
+                    continue;
+                // ((EntityTypeBuilder)b.Entity<Order>()) — a reference cast
+                // preserves the builder's provenance.
+                case CastExpressionSyntax cast:
+                    current = cast.Expression;
                     continue;
                 case PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } suppression:
                     current = suppression.Operand;

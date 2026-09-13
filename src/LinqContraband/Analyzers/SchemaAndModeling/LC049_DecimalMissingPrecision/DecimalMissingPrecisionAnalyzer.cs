@@ -83,6 +83,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             entityTypes.Where(e => !HasNotMappedAttribute(e)),
             compilationModel, scan, context.CancellationToken);
 
+        // UseModel(prebuilt) in OnConfiguring replaces the model EF would build
+        // through OnModelCreating/ConfigureConventions: the supplied model's
+        // configuration is opaque to this scan, so reporting would guess.
+        if (UsesSuppliedModel(namedType, compilationModel, context.CancellationToken))
+            return;
+
         ScanOnModelCreating(namedType, compilationModel, scan, context.CancellationToken);
 
         // Entities mapped only via Entity<T>() (no DbSet) join the model too:
@@ -111,6 +117,52 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             CheckEntityForMissingPrecision(entityType, dbSetEntities, entityTypes, scan,
                 context, reportedLocations);
         }
+    }
+
+    /// <summary>
+    /// Whether any OnConfiguring override in the context's hierarchy calls
+    /// UseModel(...): EF then uses the supplied model instead of running
+    /// OnModelCreating, so the scanned configuration does not describe the
+    /// runtime model.
+    /// </summary>
+    private static bool UsesSuppliedModel(
+        INamedTypeSymbol dbContextType,
+        CompilationModel compilationModel,
+        System.Threading.CancellationToken cancellationToken)
+    {
+        for (var current = dbContextType;
+             current != null && current.SpecialType != SpecialType.System_Object;
+             current = current.BaseType)
+        {
+            foreach (var method in current.GetMembers("OnConfiguring")
+                         .OfType<IMethodSymbol>())
+            {
+                foreach (var syntaxRef in method.DeclaringSyntaxReferences)
+                {
+                    var syntax = syntaxRef.GetSyntax(cancellationToken);
+                    if (!compilationModel.Compilation.SyntaxTrees.Contains(
+                            syntax.SyntaxTree))
+                        continue;
+
+                    var model = compilationModel.Compilation.GetSemanticModel(
+                        syntax.SyntaxTree);
+                    foreach (var invocation in syntax.DescendantNodes()
+                                 .OfType<InvocationExpressionSyntax>())
+                    {
+                        if (invocation.Expression is MemberAccessExpressionSyntax
+                            {
+                                Name.Identifier.Text: "UseModel"
+                            } &&
+                            model.GetSymbolInfo(invocation, cancellationToken).Symbol
+                                is IMethodSymbol useModel &&
+                            useModel.ContainingType?.Name == "DbContextOptionsBuilder")
+                            return true;
+                    }
+                }
+            }
+        }
+
+        return false;
     }
 
     private static HashSet<INamedTypeSymbol> CollectDbSetEntityTypes(INamedTypeSymbol dbContextType)

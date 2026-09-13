@@ -47,9 +47,14 @@ namespace Microsoft.EntityFrameworkCore
     }
     [AttributeUsage(AttributeTargets.Class)]
     public class EntityTypeConfigurationAttribute<TConfiguration, TEntity> : Attribute {}
+    public class DbContextOptionsBuilder
+    {
+        public DbContextOptionsBuilder UseModel(Microsoft.EntityFrameworkCore.Metadata.IModel model) => this;
+    }
     public class DbContext : IDisposable
     {
         public void Dispose() {}
+        protected virtual void OnConfiguring(DbContextOptionsBuilder optionsBuilder) {}
         protected virtual void OnModelCreating(ModelBuilder modelBuilder) {}
         protected virtual void ConfigureConventions(ModelConfigurationBuilder configurationBuilder) {}
     }
@@ -100,6 +105,7 @@ namespace Microsoft.EntityFrameworkCore
 
 namespace Microsoft.EntityFrameworkCore.Metadata
 {
+    public interface IModel {}
     public interface IMutableModel
     {
         System.Collections.Generic.IEnumerable<IMutableEntityType> GetEntityTypes();
@@ -135,6 +141,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
     public class EntityTypeBuilder
     {
         public PropertyBuilder Property(string name) => new PropertyBuilder();
+        public PropertyBuilder Property<TProperty>(string name) => new PropertyBuilder();
         public PropertyBuilder Property(Type type, string name) => new PropertyBuilder();
         public EntityTypeBuilder Ignore(string name) => this;
         public Microsoft.EntityFrameworkCore.Metadata.IMutableEntityType Metadata => null;
@@ -143,6 +150,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
     public class EntityTypeBuilder<T> : EntityTypeBuilder where T : class
     {
         public PropertyBuilder Property<TProperty>(System.Linq.Expressions.Expression<Func<T, TProperty>> expression) => new PropertyBuilder();
+        public PropertyBuilder Property<TProperty>(string name) => new PropertyBuilder();
         public EntityTypeBuilder<T> Ignore(System.Linq.Expressions.Expression<Func<T, object>> expression) => this;
         public EntityTypeBuilder<T> HasBaseType(Type baseType) => this;
         public OwnedNavigationBuilder<T, TOwned> OwnsOne<TOwned>(System.Linq.Expressions.Expression<Func<T, TOwned>> navigation) => new OwnedNavigationBuilder<T, TOwned>();
@@ -155,6 +163,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
     public class OwnedNavigationBuilder<TOwner, TOwned>
     {
         public PropertyBuilder Property<TProperty>(System.Linq.Expressions.Expression<Func<TOwned, TProperty>> expression) => new PropertyBuilder();
+        public OwnedNavigationBuilder<TOwner, TOwned> Ignore(System.Linq.Expressions.Expression<Func<TOwned, object>> expression) => this;
         public OwnedNavigationBuilder<TOwner, TNew> OwnsOne<TNew>(System.Linq.Expressions.Expression<Func<TOwned, TNew>> navigation) => new OwnedNavigationBuilder<TOwner, TNew>();
         public OwnedNavigationBuilder<TOwner, TNew> OwnsOne<TNew>(System.Linq.Expressions.Expression<Func<TOwned, TNew>> navigation, Action<OwnedNavigationBuilder<TOwner, TNew>> buildAction) => new OwnedNavigationBuilder<TOwner, TNew>();
         public OwnedNavigationBuilder<TOwner, TOwned> ToJson() => this;
@@ -10346,6 +10355,156 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
     {
         public int Id { get; set; }
         public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_IgnoredBeforeBulkThenReintroduced()
+    {
+        // Price is ignored before the GetProperties() loop runs, so EF never
+        // includes it in the iteration; the recreated Property() mapping has
+        // no precision.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().Ignore(o => o.Price);
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var p in entityType.GetProperties())
+                    p.SetPrecision(18);
+            }
+            modelBuilder.Entity<Order>().Property(o => o.Price);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_UseModelSuppliedModel()
+    {
+        // UseModel replaces the model EF would build through OnModelCreating:
+        // the supplied model's configuration is opaque, so no warning.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+        {
+            optionsBuilder.UseModel(CreateModel());
+        }
+
+        private static Microsoft.EntityFrameworkCore.Metadata.IModel CreateModel() => null;
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_HelperPropertyNameParameter()
+    {
+        // The helper's propertyName parameter carries the caller's
+        // nameof(Order.Price) argument.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        private static void ConfigureMoney(EntityTypeBuilder<Order> builder, string propertyName)
+        {
+            builder.Property<decimal>(propertyName).HasPrecision(18, 4);
+        }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            ConfigureMoney(modelBuilder.Entity<Order>(), nameof(Order.Price));
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_CastReceiverPreservesProvenance()
+    {
+        // ((EntityTypeBuilder)b.Entity<Order>()) keeps the builder's
+        // provenance through the reference cast.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            ((EntityTypeBuilder)modelBuilder.Entity<Order>())
+                .Property<decimal>(nameof(Order.Price)).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_OwnedIgnoreClearsRemovalMarkers()
+    {
+        // Ignore discards the property's mapping; the recreated Property()
+        // reapplies its [Precision] attribute, so stale removal markers must
+        // not suppress it.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            var owned = modelBuilder.Entity<Order>().OwnsOne(o => o.Total);
+            owned.Property(m => m.Amount).Metadata.SetPrecision(null);
+            owned.Property(m => m.Amount).Metadata.SetScale(null);
+            owned.Ignore(m => m.Amount);
+            owned.Property(m => m.Amount);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    public class Money
+    {
+        [Precision(18, 4)]
+        public decimal Amount { get; set; }
     }
 }";
 
