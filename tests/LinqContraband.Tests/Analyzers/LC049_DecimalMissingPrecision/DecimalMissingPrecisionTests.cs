@@ -9261,4 +9261,91 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
+    [Fact]
+    public async Task TestInnocent_FactoryReturnedBuilder_ShouldNotTrigger()
+    {
+        // GetOrderBuilder(modelBuilder) returns modelBuilder.Entity<Order>();
+        // the returned builder carries the model's provenance.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            GetOrderBuilder(modelBuilder).Property(o => o.Price).HasPrecision(18, 4);
+        }
+
+        private static EntityTypeBuilder<Order> GetOrderBuilder(ModelBuilder builder)
+        {
+            return builder.Entity<Order>();
+        }
+    }
+" + OrderEntity + @"
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_ScalarConversionConventionSkipsOwned_ShouldNotTrigger()
+    {
+        // Properties<Money>().HaveConversion<C>() maps Money as a scalar: EF
+        // creates no owned entity, so Amount needs no precision.
+        var test = Usings + Mocks + @"
+        public DbSet<Order> Orders { get; set; }
+
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+        {
+            configurationBuilder.Properties<Money>().HaveConversion<string>();
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public Money Total { get; set; }
+    }
+
+    [Microsoft.EntityFrameworkCore.Owned]
+    public class Money
+    {
+        public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_BulkRemovalPropagatesToDerived_ShouldTrigger()
+    {
+        // Iterating Entity<Base>().Metadata clears facets on the shared
+        // property — including Derived's view of it.
+        var test = Usings + Mocks + @"
+        public DbSet<Derived> Deriveds { get; set; }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Derived>().Property(x => x.Price).HasPrecision(18, 4);
+            foreach (var p in modelBuilder.Entity<Base>().Metadata.GetProperties())
+            {
+                p.SetPrecision(null);
+                p.SetScale(null);
+            }
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class Derived : Base
+    {
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }

@@ -188,6 +188,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                         scan.IgnoredConventionTypes.Contains(ownedType))
                         continue;
 
+                    // Properties<Money>().HaveConversion<C>() maps the type as
+                    // a scalar — EF creates no owned entity for it.
+                    if (!explicitlyMappedNavigation &&
+                        scan.ScalarConventionTypes.Contains(ownedType))
+                        continue;
+
                     // An explicit scalar mapping (HasConversion/HasColumnType on
                     // the navigation property) maps the value directly — EF
                     // creates no owned entity or per-member columns for it.
@@ -1217,6 +1223,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         // configurationBuilder.IgnoreAny<T>() removes the CLR type from convention
         // mapping; no implicit column exists to warn about.
         public HashSet<INamedTypeSymbol> IgnoredConventionTypes { get; } =
+            new(SymbolEqualityComparer.Default);
+
+        // Properties<T>().HaveConversion/HaveColumnType conventions on a
+        // non-decimal CLR type map it as a scalar: EF creates no owned entity
+        // for it, so [Owned] expansion must skip implicit navigations to it.
+        public HashSet<INamedTypeSymbol> ScalarConventionTypes { get; } =
             new(SymbolEqualityComparer.Default);
         public Dictionary<INamedTypeSymbol, List<(INamedTypeSymbol Owner, string Navigation)>> OwnedUsages { get; } =
             new(SymbolEqualityComparer.Default);

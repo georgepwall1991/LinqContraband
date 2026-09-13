@@ -1146,7 +1146,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 // A convention-builder argument (configurationBuilder.Properties<
                 // decimal>()) carries its convention target into the helper.
                 var conventionTarget = expression is InvocationExpressionSyntax argCall
-                    ? GetPropertiesConventionTarget(argCall, locals, cancellationToken)
+                    ? GetPropertiesConventionTarget(argCall, locals, cancellationToken,
+                        out _)
                     : GlobalConventionTarget.None;
                 if (conventionTarget != GlobalConventionTarget.None)
                 {
@@ -1683,7 +1684,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         }
 
         // modelBuilder.Properties<decimal>().HavePrecision(...) configures every decimal column.
-        var globalTarget = GetGlobalConventionTarget(invocation, locals, cancellationToken);
+        var globalTarget = GetGlobalConventionTarget(invocation, locals, cancellationToken,
+            out var globalConventionType);
         if (globalTarget == GlobalConventionTarget.Decimal)
         {
             RecordGlobalFacets(scan.GlobalDecimalFacets, facets, removesConfiguration);
@@ -1693,6 +1695,19 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (globalTarget == GlobalConventionTarget.NullableDecimal)
         {
             RecordGlobalFacets(scan.GlobalNullableDecimalFacets, facets, removesConfiguration);
+            return;
+        }
+
+        // Properties<Money>().HaveConversion<C>() maps the type as a scalar:
+        // EF creates no owned entity for it, so owned expansion must skip it.
+        if (globalTarget == GlobalConventionTarget.Other &&
+            globalConventionType != null &&
+            (facets.Contains("conversion") || facets.Contains("columntype")))
+        {
+            if (removesConfiguration)
+                scan.ScalarConventionTypes.Remove(globalConventionType);
+            else
+                scan.ScalarConventionTypes.Add(globalConventionType);
             return;
         }
 
@@ -2216,13 +2231,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
                     // The iteration removes the facet from every decimal property
                     // of the entity — including attribute-configured ones whose
-                    // key was never in ConfiguredProperties.
-                    var affected = new HashSet<string>(
-                        scan.ConfiguredProperties
-                            .Where(k => k.StartsWith(entityPrefix, StringComparison.Ordinal)),
-                        StringComparer.Ordinal);
-                    // GetMembers() excludes inherited members; the iteration
-                    // covers every mapped property, including inherited ones.
+                    // key was never in ConfiguredProperties. GetMembers()
+                    // excludes inherited members; walk the chain so inherited
+                    // properties are covered. RecordConfigurationRemoval
+                    // propagates each removal to entities sharing the mapped
+                    // property (Entity<Base>().Metadata clears Derived's view
+                    // of the shared column too).
+                    var memberContext = new PropertyContext
+                        { EntityType = target.Type, IsShared = target.IsShared };
                     var currentType = target.Type;
                     while (currentType != null &&
                            currentType.SpecialType != SpecialType.System_Object)
@@ -2232,30 +2248,28 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                             if (member.IsStatic || !IsDecimal(member.Type))
                                 continue;
 
-                            affected.Add(GetPropertyKey(target.Type, member.Name));
-                            // A base key is recorded only when the base is mapped:
-                            // unmapped CLR bases map each derived property
-                            // independently, so removing A's facets must not
-                            // defeat the attribute B still uses.
-                            if (!SymbolEqualityComparer.Default.Equals(currentType, target.Type) &&
-                                IsTypeInModel(scan, currentType, scan.ModelEntities) &&
-                                !PathCrossesDetached(scan, target.Type, currentType))
-                                affected.Add(GetPropertyKey(currentType, member.Name));
+                            if (target.IsShared)
+                            {
+                                // A shared-type entity has no declaring CLR
+                                // type to propagate through; record locally.
+                                var sharedKey = GetPropertyKey(target.Type, member.Name);
+                                foreach (var facet in facets)
+                                {
+                                    scan.ConfiguredFacets.Remove(sharedKey + "|" + facet);
+                                    scan.RemovedFacets.Add(sharedKey + "|" + facet);
+                                }
+
+                                if (!HasAnyConfiguredFacet(scan, sharedKey))
+                                    scan.ConfiguredProperties.Remove(sharedKey);
+                            }
+                            else
+                            {
+                                RecordConfigurationRemoval(scan, memberContext,
+                                    member.Name, facets);
+                            }
                         }
 
                         currentType = currentType.BaseType;
-                    }
-
-                    foreach (var key in affected)
-                    {
-                        foreach (var facet in facets)
-                        {
-                            scan.ConfiguredFacets.Remove(key + "|" + facet);
-                            scan.RemovedFacets.Add(key + "|" + facet);
-                        }
-
-                        if (!HasAnyConfiguredFacet(scan, key))
-                            scan.ConfiguredProperties.Remove(key);
                     }
                 }
                 else
@@ -2647,19 +2661,25 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     {
         None,
         Decimal,
-        NullableDecimal
+        NullableDecimal,
+        // Properties<Money>() — a non-decimal CLR type. Only meaningful for
+        // scalar facets (conversion/columntype): the convention maps the type
+        // as a scalar, suppressing owned-type expansion.
+        Other
     }
 
     private static GlobalConventionTarget GetGlobalConventionTarget(
         InvocationExpressionSyntax invocation,
         BuilderLocals locals,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        out INamedTypeSymbol? conventionType)
     {
         // Descend the receiver chain: configurationBuilder.Properties<decimal>().HavePrecision(...)
         var current = invocation;
         while (true)
         {
-            var target = GetPropertiesConventionTarget(current, locals, cancellationToken);
+            var target = GetPropertiesConventionTarget(current, locals, cancellationToken,
+                out conventionType);
             if (target != GlobalConventionTarget.None)
                 return target;
 
@@ -2677,8 +2697,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     private static GlobalConventionTarget GetPropertiesConventionTarget(
         InvocationExpressionSyntax invocation,
         BuilderLocals locals,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        out INamedTypeSymbol? conventionType)
     {
+        conventionType = null;
         if (invocation.Expression is not MemberAccessExpressionSyntax memberAccess)
             return GlobalConventionTarget.None;
 
@@ -2710,11 +2732,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (type == null)
             return GlobalConventionTarget.None;
 
+        conventionType = type;
+
         // Properties<decimal>() and Properties<decimal?>() configure distinct CLR types.
         if (type.SpecialType == SpecialType.System_Decimal)
             return GlobalConventionTarget.Decimal;
 
-        return IsNullableDecimal(type) ? GlobalConventionTarget.NullableDecimal : GlobalConventionTarget.None;
+        return IsNullableDecimal(type) ? GlobalConventionTarget.NullableDecimal
+            : GlobalConventionTarget.Other;
     }
 
     private static void RecordApplyConfiguration(
@@ -3512,7 +3537,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         public bool IsShared;
     }
 
-    /// <summary>
     /// Position-aware resolution of builder locals. A reassigned local resolves to the
     /// write that reaches each use site, so configuration recorded before a
     /// reassignment keeps its original target.
@@ -3537,7 +3561,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             INamedTypeSymbol? dispatchType = null,
             BuilderLocals? enclosingLocals = null,
             int enclosingCallSite = -1,
-            IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? typeSubstitutions = null)
+            IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? typeSubstitutions = null,
+            IReadOnlyDictionary<ISymbol, ExpressionSyntax>? parameterArguments = null)
         {
             _scope = scope;
             _compilationModel = compilationModel;
@@ -3549,6 +3574,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             EnclosingCallSite = enclosingCallSite;
             TypeSubstitutions = typeSubstitutions;
             _scan = scan;
+            ParameterArguments = parameterArguments;
             SemanticModel = semanticModel;
             CancellationToken = cancellationToken;
 
@@ -3599,6 +3625,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         /// enclosing writes before it reach this scope's uses.
         /// </summary>
         public int EnclosingCallSite { get; }
+
+        /// <summary>
+        /// Factory-call argument expressions bound to the factory's parameters;
+        /// evaluated for rootedness in the enclosing (caller) scope.
+        /// </summary>
+        public IReadOnlyDictionary<ISymbol, ExpressionSyntax>? ParameterArguments { get; }
 
         public CancellationToken CancellationToken { get; }
 
@@ -3875,9 +3907,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         }
 
         /// <summary>
-        /// Whether the invocation's receiver chain is rooted at the model builder being
-        /// configured (a ModelBuilder/ModelConfigurationBuilder parameter, or a local
-        /// assigned from it).
+        /// Whether the invocation's receiver chain is rooted at the model builder
+        /// being configured (not merely any EF builder).
         /// </summary>
         public bool IsModelBuilderReceiver(InvocationExpressionSyntax invocation)
         {
@@ -3887,7 +3918,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             var symbol = SemanticModel.GetSymbolInfo(root, CancellationToken).Symbol;
             return IsRooted(symbol, invocation.SpanStart, modelBuilderOnly: true,
-                new HashSet<ISymbol>(SymbolEqualityComparer.Default));
+                new HashSet<ISymbol>(SymbolEqualityComparer.Default), root);
         }
 
         /// <summary>
@@ -3903,7 +3934,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             var symbol = SemanticModel.GetSymbolInfo(root, CancellationToken).Symbol;
             return IsRooted(symbol, invocation.SpanStart, modelBuilderOnly: false,
-                new HashSet<ISymbol>(SymbolEqualityComparer.Default));
+                new HashSet<ISymbol>(SymbolEqualityComparer.Default), root);
         }
 
         /// <summary>
@@ -3918,14 +3949,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             var symbol = SemanticModel.GetSymbolInfo(root, CancellationToken).Symbol;
             return IsRooted(symbol, expression.SpanStart, modelBuilderOnly: false,
-                new HashSet<ISymbol>(SymbolEqualityComparer.Default));
+                new HashSet<ISymbol>(SymbolEqualityComparer.Default), root);
         }
 
         private bool IsRooted(
             ISymbol? symbol,
             int position,
             bool modelBuilderOnly,
-            HashSet<ISymbol> visiting)
+            HashSet<ISymbol> visiting,
+            SyntaxNode? rootNode = null)
         {
             switch (symbol)
             {
@@ -3940,6 +3972,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                         return IsWriteRooted(parameterWrite, modelBuilderOnly, visiting,
                             parameterReaching.ResolutionPosition);
                     }
+
+                    // A factory parameter bound to a call-site argument: the
+                    // argument's rootedness in the caller's scope decides.
+                    if (ParameterArguments?.TryGetValue(parameter, out var boundArgument) == true)
+                        return IsArgumentRooted(boundArgument, modelBuilderOnly);
+
 
                     // A parameter bound by the supplying call site (a stored
                     // callback lambda scanned at Entity<T>(cb)) is rooted by
@@ -3975,10 +4013,139 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                             localReaching.ResolutionPosition);
 
                     return false;
+                case IMethodSymbol factory when visiting.Add(factory):
+                    // A factory returning an EF builder (GetOrderBuilder(b))
+                    // carries the provenance of its return expression.
+                    return IsFactoryReturnRooted(factory, rootNode,
+                        modelBuilderOnly, visiting);
                 default:
                     return false;
             }
         }
+
+        /// <summary>
+        /// Whether a source-visible factory's return value is rooted: each
+        /// return expression is analyzed in the callee's scope with the
+        /// invocation's arguments substituted for the factory's parameters.
+        /// An unresolvable return is treated as rooted — the factory may hand
+        /// back the caller's builder through a shape we cannot trace.
+        /// </summary>
+        private bool IsFactoryReturnRooted(
+            IMethodSymbol factory,
+            SyntaxNode? rootNode,
+            bool modelBuilderOnly,
+            HashSet<ISymbol> visiting)
+        {
+            var returnType = factory.ReturnType as INamedTypeSymbol;
+            if (returnType == null ||
+                (modelBuilderOnly ? !IsModelBuilderType(returnType)
+                                  : !IsEfBuilderType(returnType)))
+            {
+                return false;
+            }
+
+            // The call site supplies the factory's arguments; without it the
+            // parameters cannot be bound.
+            if (rootNode?.Parent is not InvocationExpressionSyntax callSite)
+                return false;
+
+            var parameters = factory.Parameters;
+            var callArguments = callSite.ArgumentList.Arguments;
+
+            foreach (var syntaxRef in factory.DeclaringSyntaxReferences)
+            {
+                var declaration = syntaxRef.GetSyntax(CancellationToken);
+                if (!_compilationModel.Compilation.SyntaxTrees.Contains(
+                        declaration.SyntaxTree))
+                    continue;
+
+                var calleeModel = declaration.SyntaxTree == SemanticModel.SyntaxTree
+                    ? SemanticModel
+                    : _compilationModel.Compilation.GetSemanticModel(declaration.SyntaxTree);
+
+                // Only returns belonging to the factory itself — a nested
+                // lambda or local function returns from its own body.
+                var returns = declaration.DescendantNodes()
+                    .OfType<ReturnStatementSyntax>()
+                    .Where(r => r.Expression != null &&
+                                ReferenceEquals(r.Ancestors().FirstOrDefault(a =>
+                                    a is BaseMethodDeclarationSyntax or
+                                        LocalFunctionStatementSyntax or
+                                        AnonymousFunctionExpressionSyntax),
+                                    declaration))
+                    .Select(r => r.Expression!)
+                    .Concat(declaration is MethodDeclarationSyntax
+                        { ExpressionBody.Expression: { } body }
+                        ? new[] { body }
+                        : System.Array.Empty<ExpressionSyntax>())
+                    .ToList();
+
+                if (returns.Count == 0)
+                    continue;
+
+                // Bind each factory parameter to its call-site argument; the
+                // argument's rootedness is evaluated in THIS scope (the
+                // caller's) when the parameter's provenance is queried.
+                var bindings = new Dictionary<ISymbol, ExpressionSyntax>(
+                    SymbolEqualityComparer.Default);
+                for (var i = 0; i < parameters.Length; i++)
+                {
+                    var named = callArguments.FirstOrDefault(a =>
+                        a.NameColon?.Name.Identifier.Text == parameters[i].Name);
+                    var argument = named?.Expression ??
+                        (i < callArguments.Count && callArguments[i].NameColon == null
+                            ? callArguments[i].Expression
+                            : null);
+                    if (argument != null)
+                        bindings[parameters[i]] = argument;
+                }
+
+                var calleeLocals = new BuilderLocals(declaration, _compilationModel,
+                    DefaultContext, _scan, calleeModel, CancellationToken,
+                    dispatchType: DispatchType, enclosingLocals: this,
+                    enclosingCallSite: callSite.SpanStart,
+                    parameterArguments: bindings);
+
+                foreach (var returnExpression in returns)
+                {
+                    // A factory that constructs a fresh builder returns a
+                    // builder of an unrelated model — provably unrooted.
+                    if (returnExpression is ObjectCreationExpressionSyntax or
+                        ImplicitObjectCreationExpressionSyntax)
+                        continue;
+
+                    if (calleeLocals.IsWriteRooted(returnExpression, modelBuilderOnly,
+                            visiting, returnExpression.SpanStart))
+                        return true;
+
+                    // An unresolvable return may hand back the caller's
+                    // builder through a shape we cannot trace — treat it as
+                    // rooted rather than warn.
+                    if (ExtractRootIdentifier(returnExpression) == null)
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Whether a factory-call argument is rooted, evaluated in the caller's
+        /// scope (the enclosing locals when this scope is a factory body).
+        /// </summary>
+        private bool IsArgumentRooted(ExpressionSyntax argument, bool modelBuilderOnly)
+        {
+            var evaluator = EnclosingLocals ?? this;
+            var root = ExtractRootIdentifier(argument);
+            if (root == null)
+                return false;
+
+            var symbol = evaluator.SemanticModel.GetSymbolInfo(root, evaluator.CancellationToken)
+                .Symbol;
+            return evaluator.IsRooted(symbol, argument.SpanStart, modelBuilderOnly,
+                new HashSet<ISymbol>(SymbolEqualityComparer.Default), root);
+        }
+
 
         private bool IsWriteRooted(
             ExpressionSyntax write,
@@ -4053,7 +4220,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
                     return IsRooted(rootSymbol,
                         resolutionPosition >= 0 ? resolutionPosition : write.SpanStart,
-                        modelBuilderOnly, visiting);
+                        modelBuilderOnly, visiting, callRoot);
                 }
             }
 
@@ -4256,7 +4423,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var propertiesCall = FindCallInReceiverChain(initializer, "Properties");
             if (propertiesCall != null)
             {
-                var target = GetPropertiesConventionTarget(propertiesCall, this, CancellationToken);
+                var target = GetPropertiesConventionTarget(propertiesCall, this, CancellationToken,
+                    out _);
                 return target == GlobalConventionTarget.None
                     ? LocalResolution.Unknown
                     : new LocalResolution
