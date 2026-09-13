@@ -85,6 +85,10 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
 
         ScanOnModelCreating(namedType, compilationModel, scan, context.CancellationToken);
 
+        // Entities mapped only via Entity<T>() (no DbSet) join the model too:
+        // they need checking and seed owned-type expansion.
+        entityTypes.UnionWith(scan.ModelEntities);
+
         // Owned types discovered late (via OwnsOne or [Owned]) may themselves carry
         // [EntityTypeConfiguration] attributes or declare further owned navigations,
         // so collect, scan, and expand until the entity set stops growing.
@@ -97,11 +101,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
             if (entityTypes.Count == before)
                 break;
         }
+        // A property shared across a hierarchy warns once: the same declaration
+        // location reported for Base and Derived is one defect.
+        var reportedLocations = new HashSet<(SyntaxTree, int)>();
         foreach (var entityType in entityTypes)
         {
             context.CancellationToken.ThrowIfCancellationRequested();
             if (scan.IgnoredEntities.Contains(entityType)) continue;
-            CheckEntityForMissingPrecision(entityType, dbSetEntities, entityTypes, scan, context);
+            CheckEntityForMissingPrecision(entityType, dbSetEntities, entityTypes, scan,
+                context, reportedLocations);
         }
     }
 
@@ -365,10 +373,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         HashSet<INamedTypeSymbol> dbSetEntities,
         HashSet<INamedTypeSymbol> modelEntities,
         ConfigurationScan scan,
-        SymbolAnalysisContext context)
+        SymbolAnalysisContext context,
+        HashSet<(SyntaxTree, int)>? reportedLocations = null)
     {
         var isOwned = scan.OwnedUsages.ContainsKey(entityType);
-        var isDbSetEntity = dbSetEntities.Contains(entityType);
+        // DbSet members and Entity<T>()-mapped types alike participate in EF's
+        // entity configuration: fluent calls, hierarchy sharing, and explicit
+        // Property() includes apply to both.
+        var isDbSetEntity = dbSetEntities.Contains(entityType) ||
+                            scan.ModelEntities.Contains(entityType);
         // A class-level [NotMapped] excludes the entity from the model entirely —
         // unless an explicit Entity<T>() call maps it anyway (fluent wins).
         if (isDbSetEntity && HasNotMappedAttribute(entityType) &&
@@ -449,8 +462,12 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                         continue;
                 }
 
-                var configured = false;
-                if (isDbSetEntity)
+                // Owned types need per-usage checks: a type-level configuration
+                // (IEntityTypeConfiguration<Money>) does not cover a usage that
+                // removed its facets.
+                var configured = isOwned &&
+                    IsOwnedPropertyConfigured(entityType, property, scan);
+                if (!configured && !isOwned && isDbSetEntity)
                 {
                     // HasBaseType(null) detaches the entity from its CLR base:
                     // the base's mapped properties are not shared with it.
@@ -506,13 +523,14 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
                     if (!configured && !detached)
                         configured = IsConfiguredOnHierarchy(scan, current, property.Name, modelEntities);
                 }
-                if (!configured && isOwned)
-                    configured = IsOwnedPropertyConfigured(entityType, property, scan);
                 if (configured) continue;
 
                 var location = property.Locations.Length > 0 ? property.Locations[0] : null;
                 if (location == null || !location.IsInSource ||
                     !context.Compilation.SyntaxTrees.Contains(location.SourceTree))
+                    continue;
+                if (reportedLocations != null &&
+                    !reportedLocations.Add((location.SourceTree!, location.SourceSpan.Start)))
                     continue;
 
                 var fluentRemoved = HasRemovedPrecisionAndScale(scan, entityType, current, property.Name);
@@ -737,6 +755,21 @@ public sealed partial class DecimalMissingPrecisionAnalyzer : DiagnosticAnalyzer
         // Sharing applies only when the declaring base is itself part of the EF model;
         // an unmapped CLR base maps each derived property independently.
         if (!IsTypeInModel(scan, declaringType, modelEntities))
+            return false;
+
+        // The property must be mapped on the base too: [NotMapped] or an
+        // ignored base member means each derived entity maps its own. Only a
+        // direct include/configure on the base overrides the attribute — a
+        // derived Property() call maps the derived copy, not the base's.
+        var baseProperty = declaringType.GetMembers(propertyName)
+            .OfType<IPropertySymbol>()
+            .FirstOrDefault(m => !m.IsStatic);
+        var baseKey = GetPropertyKey(declaringType, propertyName);
+        if (baseProperty == null ||
+            scan.IgnoredProperties.Contains(baseKey) ||
+            (HasNotMappedAttributeInChain(baseProperty) &&
+             !scan.IncludedProperties.Contains(baseKey) &&
+             !scan.ConfiguredProperties.Contains(baseKey)))
             return false;
 
         // Any mapped entity deriving from the declaring type shares the mapped

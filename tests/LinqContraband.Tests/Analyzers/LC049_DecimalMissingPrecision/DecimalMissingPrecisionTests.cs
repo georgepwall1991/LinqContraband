@@ -157,6 +157,7 @@ namespace Microsoft.EntityFrameworkCore.Metadata.Builders
         public OwnedNavigationBuilder<TOwner, TNew> OwnsOne<TNew>(System.Linq.Expressions.Expression<Func<TOwned, TNew>> navigation, Action<OwnedNavigationBuilder<TOwner, TNew>> buildAction) => new OwnedNavigationBuilder<TOwner, TNew>();
         public OwnedNavigationBuilder<TOwner, TOwned> ToJson() => this;
         public OwnedNavigationBuilder<TOwner, TOwned> ToJson(string name) => this;
+        public Microsoft.EntityFrameworkCore.Metadata.IMutableEntityType OwnedEntityType => null;
     }
 
     public class PropertyBuilder
@@ -7661,7 +7662,7 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
     public class Base
     {
         public int Id { get; set; }
-        public decimal Price { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
     }
 
     public class Middle : Base
@@ -9691,6 +9692,118 @@ using static Microsoft.EntityFrameworkCore.RelationalPropertyBuilderExtensions;
     public class Money
     {
         public decimal Amount { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_OwnedMetadataIterationDoesNotSuppressUnrelated()
+    {
+        var test = Usings + Mocks + @"
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Order>().OwnsOne(o => o.Total, owned =>
+            {
+                foreach (var p in owned.OwnedEntityType.GetProperties())
+                    p.SetPrecision(18);
+            });
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+        public Money Total { get; set; }
+        public Money Tax { get; set; }
+    }
+
+    public class Money
+    {
+        public decimal {|LC049:Amount|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_StoredSelectorConfiguresProperty()
+    {
+        var test = Usings + Mocks + @"
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            System.Linq.Expressions.Expression<Func<Order, decimal>> price = o => o.Price;
+            modelBuilder.Entity<Order>().Property(price).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestInnocent_FactoryReturnedBuilderKeepsEntity()
+    {
+        var test = Usings + Mocks + @"
+        private static EntityTypeBuilder<Order> GetOrder(ModelBuilder b) => b.Entity<Order>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Invoice>();
+            GetOrder(modelBuilder).Property(o => o.Price).HasPrecision(18, 4);
+        }
+    }
+
+    public class Order
+    {
+        public int Id { get; set; }
+        public decimal Price { get; set; }
+    }
+
+    public class Invoice
+    {
+        public int Id { get; set; }
+        public decimal {|LC049:Price|} { get; set; }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task TestCrime_NotMappedBasePropertyDoesNotShareConfiguration()
+    {
+        var test = Usings + Mocks + @"
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Base>();
+            modelBuilder.Entity<DerivedA>().Property(""Price"").HasPrecision(18, 4);
+            modelBuilder.Entity<DerivedB>().Property(""Price"");
+        }
+    }
+
+    public class Base
+    {
+        public int Id { get; set; }
+        [NotMapped]
+        public decimal {|LC049:Price|} { get; set; }
+    }
+
+    public class DerivedA : Base
+    {
+    }
+
+    public class DerivedB : Base
+    {
     }
 }";
 

@@ -546,7 +546,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                     if (locals.IsModelBuilderReceiver(invocation))
                     {
                         var mapped = ResolveEntityTypeArgument(invocation, compilationModel,
-                            semanticModel, cancellationToken);
+                            semanticModel, cancellationToken, locals);
                         if (mapped.Type != null)
                         {
                             // EF runs [EntityTypeConfiguration] once, when the
@@ -811,7 +811,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (!locals.IsBuilderRooted(invocation))
             return;
 
-        var propertyName = ExtractPropertyName(invocation, locals.SemanticModel, cancellationToken);
+        var propertyName = ExtractPropertyName(invocation, locals.SemanticModel, cancellationToken, locals);
         if (propertyName == null)
             return;
 
@@ -1538,7 +1538,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             return propertyName != null;
         }
 
-        propertyName = ExtractPropertyName(propertyCall, locals.SemanticModel, cancellationToken);
+        propertyName = ExtractPropertyName(propertyCall, locals.SemanticModel, cancellationToken, locals);
         if (propertyName == null)
             return false;
 
@@ -1678,7 +1678,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var metadataProperty = FindCallInReceiverChain(invocation, "Property") ??
                                    FindCallInReceiverChain(invocation, "FindProperty");
             if (metadataProperty != null &&
-                ExtractPropertyName(metadataProperty, locals.SemanticModel, cancellationToken) is { } metadataName)
+                ExtractPropertyName(metadataProperty, locals.SemanticModel, cancellationToken, locals) is { } metadataName)
             {
                 var metadataContext = ResolvePropertyContext(metadataProperty, locals, cancellationToken);
                 if (removesConfiguration)
@@ -1795,7 +1795,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
         if (propertyCall != null)
         {
-            propertyName = ExtractPropertyName(propertyCall, locals.SemanticModel, cancellationToken);
+            propertyName = ExtractPropertyName(propertyCall, locals.SemanticModel, cancellationToken, locals);
             if (propertyName == null)
                 return;
 
@@ -2232,22 +2232,37 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             var rootSymbol = iterationRoot == null
                 ? null
                 : locals.SemanticModel.GetSymbolInfo(iterationRoot, cancellationToken).Symbol;
+            PropertyContext? ownedIteration = null;
             if (rootSymbol is IParameterSymbol iterationParameter &&
                 locals.ParameterEntities?.TryGetValue(iterationParameter,
-                    out var iterationTarget) == true &&
-                !iterationTarget.IsOwned &&
-                iterationTarget.EntityType != null)
+                    out var iterationTarget) == true)
             {
-                target = new EntityTarget(iterationTarget.EntityType,
-                    iterationTarget.IsShared);
+                if (iterationTarget.IsOwned)
+                {
+                    ownedIteration = iterationTarget;
+                    target = new EntityTarget(null);
+                }
+                else
+                {
+                    target = new EntityTarget(iterationTarget.EntityType,
+                        iterationTarget.IsShared);
+                }
             }
             else if (rootSymbol is IParameterSymbol lambdaIterationParameter &&
                      ResolveLambdaParameterContext(lambdaIterationParameter, locals,
-                         cancellationToken) is { IsOwned: false, EntityType: { } lambdaEntity })
+                         cancellationToken) is { } lambdaContext)
             {
-                // An inline Entity<Order>(e => ...) callback parameter carries
-                // the entity context of the call that supplies it.
-                target = new EntityTarget(lambdaEntity);
+                // An inline Entity<Order>(e => ...) or OwnsOne(nav, owned => ...)
+                if (lambdaContext.IsOwned)
+                {
+                    ownedIteration = lambdaContext;
+                    target = new EntityTarget(null);
+                }
+                else
+                {
+                    target = new EntityTarget(lambdaContext.EntityType,
+                        lambdaContext.IsShared);
+                }
             }
             else if (rootSymbol is IParameterSymbol &&
                      locals.DefaultContext?.EntityType != null)
@@ -2259,8 +2274,43 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             {
                 target = new EntityTarget(null);
             }
-        }
 
+            if (ownedIteration is { } ownedContext)
+            {
+                // owned.OwnedEntityType.GetProperties() inside OwnsOne scopes to
+                // that usage's owned members — not the whole model.
+                var ownedType = ownedContext.OwnedOwner != null &&
+                                ownedContext.OwnedNavigation != null
+                    ? FindProperty(ownedContext.OwnedOwner, ownedContext.OwnedNavigation)
+                        ?.Type as INamedTypeSymbol
+                    : null;
+                if (ownedType != null)
+                {
+                    ownedType = ResolveOwnedElementType(ownedType);
+                    if (ownedType != null)
+                    {
+                        foreach (var member in ownedType.GetMembers()
+                                     .OfType<IPropertySymbol>())
+                        {
+                            if (member.IsStatic || !IsDecimal(member.Type))
+                                continue;
+                            if (removesConfiguration)
+                                RecordConfigurationRemoval(scan, ownedContext,
+                                    member.Name, facets);
+                            else
+                                RecordConfiguration(scan, ownedContext, member.Name,
+                                    configured: true, facets);
+                        }
+                    }
+                }
+                else if (!removesConfiguration)
+                {
+                    scan.GlobalDecimalOpaque = true;
+                }
+
+                return;
+            }
+        }
         if (target.Type != null)
         {
 
@@ -2625,7 +2675,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         if (!locals.IsBuilderRooted(invocation))
             return;
 
-        var propertyName = ExtractPropertyName(invocation, semanticModel, cancellationToken);
+        var propertyName = ExtractPropertyName(invocation, semanticModel, cancellationToken, locals);
         if (propertyName == null)
             return;
 
@@ -3452,7 +3502,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
     private static string? ExtractPropertyName(
         InvocationExpressionSyntax propertyCall,
         SemanticModel semanticModel,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        BuilderLocals? locals = null)
     {
         var arguments = propertyCall.ArgumentList.Arguments;
         if (arguments.Count == 0)
@@ -3497,7 +3548,6 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         var constant = semanticModel.GetConstantValue(argument, cancellationToken);
         if (constant.HasValue && constant.Value is string constantName)
             return constantName;
-
         // builder.Property(e => e.Price) / builder.Property(e => (object)e.Price)
         if (argument is LambdaExpressionSyntax lambda)
         {
@@ -3510,6 +3560,27 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
 
             return body is ExpressionSyntax bodyExpression
                 ? ExtractLastMemberName(bodyExpression)
+                : null;
+        }
+
+        // A stored selector (Expression<Func<Order, decimal>> price = o => o.Price;
+        // Property(price)) resolves through the local's reaching write.
+        if (locals != null &&
+            argument is IdentifierNameSyntax selectorIdentifier &&
+            semanticModel.GetSymbolInfo(selectorIdentifier, cancellationToken).Symbol
+                is ILocalSymbol selectorLocal &&
+            locals.FindReachingWrite(selectorLocal, propertyCall.SpanStart)
+                is LambdaExpressionSyntax storedSelector)
+        {
+            var storedBody = storedSelector switch
+            {
+                SimpleLambdaExpressionSyntax simple => simple.Body,
+                ParenthesizedLambdaExpressionSyntax parenthesized => parenthesized.Body,
+                _ => null
+            };
+
+            return storedBody is ExpressionSyntax storedExpression
+                ? ExtractLastMemberName(storedExpression)
                 : null;
         }
 
@@ -3743,6 +3814,8 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         public CancellationToken CancellationToken { get; }
 
         public CompilationModel CompilationModel => _compilationModel;
+
+        public ConfigurationScan Scan => _scan;
 
         private void CollectAssignments(CancellationToken cancellationToken)
         {
@@ -4550,7 +4623,7 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                                FindCallInReceiverChain(initializer, "FindProperty");
             if (propertyCall != null)
             {
-                var propertyName = ExtractPropertyName(propertyCall, SemanticModel, CancellationToken);
+                var propertyName = ExtractPropertyName(propertyCall, SemanticModel, CancellationToken, this);
                 if (propertyName == null)
                     return LocalResolution.Unknown;
 
@@ -4737,6 +4810,15 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
                 return lambdaContext;
             }
 
+            // A factory returning an entity builder (GetOrder(b) =>
+            // b.Entity<Order>()) carries the returned builder's target.
+            if (rootSymbol is IMethodSymbol factory &&
+                ResolveFactoryReturnContext(factory, propertyCall, locals,
+                    cancellationToken) is { } factoryContext)
+            {
+                return factoryContext;
+            }
+
             var resolution = locals.ResolveLocal(rootSymbol, propertyCall.SpanStart);
             var resolved = ToPropertyContext(resolution);
             if (resolved != null)
@@ -4836,7 +4918,9 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
             case "OwnsMany":
                 // A nested OwnsOne inside another OwnsOne lambda targets the
                 // intermediate owned type, which we cannot resolve syntactically.
-                if (lambda != null && FindEnclosingOwnsCall(lambda) != null)
+                // Check the supplying call, not the lambda: the lambda's own
+                // enclosing OwnsOne IS the supplying call.
+                if (FindEnclosingOwnsCall(call) != null)
                     return new PropertyContext();
 
                 var owner = ResolveOwnerEntity(call, locals, cancellationToken);
@@ -4962,6 +5046,94 @@ public sealed partial class DecimalMissingPrecisionAnalyzer
         }
 
         return new PropertyContext();
+    }
+
+    /// <summary>
+    /// The entity context a source-visible factory's return value targets:
+    /// GetOrder(b) =&gt; b.Entity&lt;Order&gt;() returns an Order builder, so
+    /// GetOrder(b).Property(...) configures Order. Returns null when no return
+    /// expression resolves to a named target.
+    /// </summary>
+    private static PropertyContext? ResolveFactoryReturnContext(
+        IMethodSymbol factory,
+        InvocationExpressionSyntax callSite,
+        BuilderLocals locals,
+        CancellationToken cancellationToken)
+    {
+        foreach (var syntaxRef in factory.DeclaringSyntaxReferences)
+        {
+            var declaration = syntaxRef.GetSyntax(cancellationToken);
+            if (!locals.CompilationModel.Compilation.SyntaxTrees.Contains(
+                    declaration.SyntaxTree))
+                continue;
+
+            var calleeModel = declaration.SyntaxTree == locals.SemanticModel.SyntaxTree
+                ? locals.SemanticModel
+                : locals.CompilationModel.Compilation.GetSemanticModel(declaration.SyntaxTree);
+
+            var returns = declaration.DescendantNodes()
+                .OfType<ReturnStatementSyntax>()
+                .Where(r => r.Expression != null &&
+                            ReferenceEquals(r.Ancestors().FirstOrDefault(a =>
+                                a is BaseMethodDeclarationSyntax or
+                                    LocalFunctionStatementSyntax or
+                                    AnonymousFunctionExpressionSyntax),
+                                declaration))
+                .Select(r => r.Expression!)
+                .Concat(declaration is MethodDeclarationSyntax
+                    { ExpressionBody.Expression: { } body }
+                    ? new[] { body }
+                    : System.Array.Empty<ExpressionSyntax>());
+
+            foreach (var returnExpression in returns)
+            {
+                if (returnExpression is not InvocationExpressionSyntax returnedCall)
+                    continue;
+
+                var ownsCall = FindCallInReceiverChain(returnedCall, "OwnsOne")
+                    ?? FindCallInReceiverChain(returnedCall, "OwnsMany");
+                if (ownsCall != null)
+                {
+                    var navigation = ExtractNavigationName(ownsCall, calleeModel,
+                        cancellationToken);
+                    var ownerCall = FindCallInReceiverChain(ownsCall, "Entity");
+                    if (navigation != null && ownerCall != null)
+                    {
+                        var owner = ResolveEntityTypeArgument(ownerCall,
+                            locals.CompilationModel, calleeModel, cancellationToken);
+                        if (owner.Type != null)
+                        {
+                            return new PropertyContext
+                            {
+                                OwnedOwner = owner.Type,
+                                OwnedNavigation = navigation,
+                                IsShared = owner.IsShared
+                            };
+                        }
+                    }
+
+                    continue;
+                }
+
+                var entityCall = FindCallInReceiverChain(returnedCall, "Entity") ??
+                                 FindCallInReceiverChain(returnedCall, "FindEntityType");
+                if (entityCall != null)
+                {
+                    var target = ResolveEntityTypeArgument(entityCall,
+                        locals.CompilationModel, calleeModel, cancellationToken);
+                    if (target.Type != null)
+                    {
+                        return new PropertyContext
+                        {
+                            EntityType = target.Type,
+                            IsShared = target.IsShared
+                        };
+                    }
+                }
+            }
+        }
+
+        return null;
     }
 
     private static InvocationExpressionSyntax? FindEnclosingEntityCall(SyntaxNode node)
