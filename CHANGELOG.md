@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Coverage tests pin leftover LC038 transparent query shapers (`Skip`, `OrderByDescending`, `ThenBy`/`ThenByDescending`) and a `DbSet<T>` field the shipped `Where`/`OrderBy`/`Take`/`AsNoTracking`/`Set` fixtures did not isolate. A leftover lookalike `Skip` stays quiet. No analyzer behavior change.
+
 ## [5.20.0] - 2026-11-26
 
 ### Added

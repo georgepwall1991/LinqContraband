@@ -3,7 +3,7 @@ using VerifyCS = Microsoft.CodeAnalysis.CSharp.Testing.XUnit.AnalyzerVerifier<
 
 namespace LinqContraband.Tests.Analyzers.LC038_ExcessiveEagerLoading;
 
-public class ExcessiveEagerLoadingTests
+public partial class ExcessiveEagerLoadingTests
 {
     private const string EFCoreMock = @"
 using System;
