@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Coverage tests pin leftover LC008 `SyncToAsyncMap` names (`ToDictionary`/`ToHashSet`, `Single`/`Last` families, leftover aggregates, `ExecuteUpdate`/`ExecuteDelete`) the shipped `ToList`/`ToArray`/`Count`/`First`/`FirstOrDefault`/`SaveChanges`/`Find` fixtures did not isolate. A leftover lookalike `Last` on an unrelated `IQueryable` still reports. No analyzer behavior change.
+
 ## [5.20.0] - 2026-11-26
 
 ### Added

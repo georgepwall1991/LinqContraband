@@ -91,6 +91,8 @@ LC008 uses a fixed sync-to-async map. If a method has no mapped async counterpar
 | `Find` | `FindAsync` |
 | `ExecuteUpdate`, `ExecuteDelete` | `ExecuteUpdateAsync`, `ExecuteDeleteAsync` |
 
+Coverage pins leftover map names the shipped `ToList`/`ToArray`/`Count`/`First`/`FirstOrDefault`/`SaveChanges`/`Find` fixtures do not isolate (`ToDictionary`/`ToHashSet`, `Single`/`SingleOrDefault`, `Last`/`LastOrDefault`, `LongCount`/`Any`/`All`, `Min`/`Max`/`Sum`/`Average`, `ExecuteUpdate`/`ExecuteDelete`). A leftover lookalike `Last` on an unrelated `IQueryable` helper still reports (name-only gate). Dropping `Last` also FNs that lookalike.
+
 When an EF API truly has no async equivalent, the rule's advice is not to wrap it in `Task.Run`. Keep that work outside the hot async request path, move the surrounding workflow to a synchronous boundary, or document the deliberate blocking call with a suppression.
 
 ## Async Context Boundaries
