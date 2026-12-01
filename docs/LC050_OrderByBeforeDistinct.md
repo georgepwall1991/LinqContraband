@@ -58,7 +58,7 @@ If the sort key is not part of the projection, you cannot sort the distinct valu
 ### Severity: `Warning`
 
 1. Start at a parameterless `Queryable.Distinct()` (fluent, static, or after query syntax).
-2. Walk back through operators that neither need nor keep the order: `ThenBy`/`ThenByDescending`, `Where`, `Select`, and the EF Core pass-throughs `AsNoTracking`, `AsNoTrackingWithIdentityResolution`, `AsTracking`, `TagWith`, `TagWithCallSite`, `IgnoreQueryFilters`, `IgnoreAutoIncludes`, `Include`, `ThenInclude`, `AsSplitQuery`, and `AsSingleQuery`.
+2. Walk back through operators that neither need nor keep the order: `ThenBy`/`ThenByDescending`, `Where`, `Select`, and the EF Core pass-throughs `AsNoTracking`, `AsNoTrackingWithIdentityResolution`, `AsTracking`, `TagWith`, `TagWithCallSite`, `IgnoreQueryFilters`, `IgnoreAutoIncludes`, `Include`, `ThenInclude`, `AsSplitQuery`, and `AsSingleQuery`. Coverage pins leftover walk names the shipped `OrderBy`/`ThenBy`/`AsNoTracking`/`TagWith` fixtures do not isolate (`ThenByDescending`, `AsNoTrackingWithIdentityResolution`, `AsTracking`, `TagWithCallSite`, `IgnoreQueryFilters`, `IgnoreAutoIncludes`, `Include`, `ThenInclude` on `IQueryable`, `AsSplitQuery`, `AsSingleQuery`). A leftover lookalike `AsTracking` on an unrelated type stays quiet. Leftover fixer `ThenByDescending` moves with the sort chain.
 3. Report when the walk reaches `OrderBy` or `OrderByDescending`. The diagnostic sits on `Distinct` and names the discarded sort.
 
 ## When it stays quiet (non-goals)

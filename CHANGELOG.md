@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Coverage tests pin leftover LC050 walk names (`ThenByDescending`, leftover EF pass-throughs `AsNoTrackingWithIdentityResolution`/`AsTracking`/`TagWithCallSite`/`IgnoreQueryFilters`/`IgnoreAutoIncludes`/`Include`/`ThenInclude`/`AsSplitQuery`/`AsSingleQuery`) and leftover fixer `ThenByDescending` the shipped `OrderBy`/`ThenBy`/`AsNoTracking`/`TagWith` fixtures did not isolate. A leftover lookalike `AsTracking` on an unrelated type stays quiet. No analyzer behavior change.
+
 ## [5.20.0] - 2026-11-26
 
 ### Added
