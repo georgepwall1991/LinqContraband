@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Coverage tests pin leftover LC060 fixer twins (`Single`, `Last`, `ElementAt`, `ElementAtOrDefault`, `Min`, `Average`) the shipped `ToList`/`FirstOrDefault` fixtures did not isolate, so dropping one of those names from the rewrite set now fails a test named after it. No analyzer behavior change.
+
 ## [5.20.0] - 2026-11-26
 
 ### Added
