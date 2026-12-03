@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Coverage tests pin leftover LC023 `SingleOrDefault` the shipped `FirstOrDefault`/`FirstOrDefaultAsync`/`SingleOrDefaultAsync` fixtures did not isolate, so dropping that name from `TargetMethods` now fails a test named after it. No analyzer behavior change.
+
 ## [5.20.0] - 2026-11-26
 
 ### Added

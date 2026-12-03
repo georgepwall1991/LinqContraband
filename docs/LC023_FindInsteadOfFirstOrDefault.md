@@ -46,6 +46,8 @@ var user = await db.Users.FindAsync(new object[] { userId }, cancellationToken);
 - The receiver is directly a `DbSet<TEntity>`.
 - The predicate is a simple equality check against the proven entity primary key.
 
+Coverage pins leftover `SingleOrDefault` that the shipped `FirstOrDefault`/`FirstOrDefaultAsync`/`SingleOrDefaultAsync` fixtures do not isolate. A leftover name on an `IQueryable` that is not a `DbSet` stays quiet. Does not restage leftover LC008 terminal, LC041 scalar-projection, or LC056 composer files.
+
 The analyzer intentionally stays silent for chained queries such as `AsNoTracking()`, `Include(...)`, `Where(...)`, and other shapes where replacing the materializer with `Find` would change tracking, includes, filters, or return semantics.
 
 When visible EF Fluent API configuration declares `EntityTypeBuilder<TEntity>.HasKey(...)`, that configuration takes precedence over convention-based `Id`/`{EntityName}Id` inference. LC023 reports for a single configured key property, stays silent when the predicate targets a different convention property, and ignores unrelated generic helper methods named `HasKey` so non-EF metadata cannot override the entity key. Attribute-based fallback requires the real `System.ComponentModel.DataAnnotations.KeyAttribute`; project-local same-name attributes are ignored. The analyzer also stays silent for composite or otherwise unsupported key expressions because `Find(...)` would require the complete key value set in the configured order.
