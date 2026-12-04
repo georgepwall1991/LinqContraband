@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Coverage tests pin leftover LC002 continuation names the shipped `Where`/`Count`/`OrderBy`/`Any`/`Last` fixtures did not isolate, so dropping `Select`, `OrderByDescending`, `Skip`, `Take`, `LongCount`, `All`, `First`, `FirstOrDefault`, `Single`, `Min`, `Max`, `Sum` or `Average` from the continuation lists now fails a test named after it. `ThenBy`/`ThenByDescending` stay unpinned: they do not bind after `ToList`. No analyzer behavior change.
+
 ## [5.20.0] - 2026-11-26
 
 ### Added
