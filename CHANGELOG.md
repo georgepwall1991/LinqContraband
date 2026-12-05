@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Coverage tests pin leftover LC048 single-entity terminal names the shipped `First`/`Single`/`Last`/`FirstAsync`/`LastAsync`/`SingleOrDefault`/`Find` fixtures did not isolate: `FirstOrDefault`, `LastOrDefault`, `FirstOrDefaultAsync`, `SingleAsync`, `LastOrDefaultAsync`, and the predicate `FirstOrDefaultAsync` arm. Dropping one leftover name fails only that pin. A lookalike `FirstOrDefault`/`FirstOrDefaultAsync` on an unrelated type stays quiet. No analyzer behavior change.
+
 ## [5.20.0] - 2026-11-26
 
 ### Added
