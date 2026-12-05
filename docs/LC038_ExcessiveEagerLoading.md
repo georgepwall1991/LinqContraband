@@ -77,6 +77,8 @@ LC038 counts EF Core `Include` and `ThenInclude` calls in one chain once the cha
 - `DbContext.Set<T>()`.
 - Transparent query shapers before the Include chain, such as `Where`, ordering, `Skip`, `Take`, `AsNoTracking`, `AsNoTrackingWithIdentityResolution`, `AsTracking`, `AsSplitQuery`, `AsSingleQuery`, and `TagWith`.
 
+Coverage pins leftover shapers and a `DbSet<T>` field the shipped `Where`/`OrderBy`/`Take`/`AsNoTracking`/`Set` fixtures do not isolate (`Skip`, `OrderByDescending`, `ThenBy`/`ThenByDescending`, a field-backed set). A leftover lookalike `Skip` on an unrelated helper stays quiet. `ThenBy` sits after `OrderBy`; dropping `OrderBy` also FNs the ThenBy pins. `SkipLast`/`TakeLast`/`Distinct`/`Reverse` stay unpinned.
+
 It does not guess through arbitrary helper methods or projected shapes.
 
 ## What it does not flag

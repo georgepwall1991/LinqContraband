@@ -78,6 +78,8 @@ Replaces the awaited async call with its synchronous LINQ twin, dropping the `aw
 
 No fix is offered for `ForEachAsync`, `LoadAsync` and `AsAsyncEnumerable`, for a call that is not awaited where it is made (a task stored in a local or passed to `Task.WhenAll`), for the static call form `EntityFrameworkQueryableExtensions.ToListAsync(q)`, or for named arguments. The fixer compiles the result and offers nothing when the rewrite adds an error, or when it would leave an async method without an `await` (CS1998), which some builds treat as an error. Fix All applies each fix on its own, so fixing every call in a method that only awaits those calls can still leave CS1998 for you to resolve.
 
+Coverage pins leftover fixer twins that the shipped `ToList`/`ToArray`/`ToHashSet`/`ToDictionary`/`First`/`FirstOrDefault`/`SingleOrDefault`/`LastOrDefault`/`Count`/`LongCount`/`Any`/`All`/`Contains`/`Sum`/`Max` fixtures do not isolate (`SingleAsync`, `LastAsync`, `ElementAtAsync`/`ElementAtOrDefaultAsync`, `MinAsync`, `AverageAsync`). A leftover name on an unrelated queryable stays quiet. Does not restage leftover LC008 terminal or LC056 composer files.
+
 ## Test Cases
 
 ### Violations
@@ -93,6 +95,11 @@ var items = await list.Concat(array).AsQueryable().ToListAsync(ct);
 var items = await list.OrderBy(x => x.Id).ThenBy(x => x.Price).AsQueryable().ToListAsync(ct);
 var items = await list.Distinct().AsQueryable().ToListAsync(ct);
 IList<Item> items = new List<Item>(); var result = await items.AsQueryable().ToListAsync(ct);
+var item = await list.AsQueryable().SingleAsync(ct);
+var last = await list.AsQueryable().OrderBy(x => x.Id).LastAsync(ct);
+var at = await list.AsQueryable().ElementAtAsync(0, ct);
+var min = await list.AsQueryable().MinAsync(x => x.Id, ct);
+var average = await list.AsQueryable().AverageAsync(x => x.Price, ct);
 ```
 
 ### Valid

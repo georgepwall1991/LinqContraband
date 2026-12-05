@@ -4,7 +4,7 @@ using VerifyCS = Microsoft.CodeAnalysis.CSharp.Testing.XUnit.AnalyzerVerifier<
 
 namespace LinqContraband.Tests.Analyzers.LC050_OrderByBeforeDistinct;
 
-public class OrderByBeforeDistinctTests
+public partial class OrderByBeforeDistinctTests
 {
     internal static string Wrap(string body) => IncludeIgnoredByProjectionTests.EFCoreMock + @"
 namespace TestApp
