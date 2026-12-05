@@ -76,6 +76,12 @@ namespace LanguageExt
     {
         public IEnumerable<R> RightToSeq() => null;
     }
+
+    public struct OptionUnsafe<A> : IEnumerable<A>
+    {
+        public IEnumerator<A> GetEnumerator() => null;
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => null;
+    }
 }
 
 namespace Lookalike
@@ -96,6 +102,12 @@ namespace Lookalike
     public struct EitherUnsafe<L, R>
     {
         public IEnumerable<R> RightToSeq() => null;
+    }
+
+    public struct OptionUnsafe<A> : IEnumerable<A>
+    {
+        public IEnumerator<A> GetEnumerator() => null;
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => null;
     }
 }
 ";
