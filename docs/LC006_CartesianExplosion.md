@@ -64,7 +64,7 @@ In these cases either suppress the diagnostic with `#pragma warning disable LC00
 
 ## Analyzer Logic
 
-LC006 resolves lambda, filtered, and literal string include paths when the navigation symbols are provable. It deduplicates repeated include paths and reports once for each risky query chain. A final or chain-prefix explicit `AsSplitQuery()` suppresses the diagnostic; a final explicit `AsSingleQuery()` keeps it active.
+LC006 resolves lambda, filtered, and literal string include paths when the navigation symbols are provable. Filtered include lambdas unwrap `Where`, `OrderBy`/`OrderByDescending`, `ThenBy`/`ThenByDescending`, `Skip` and `Take` on the navigation, so `Include(u => u.Orders.OrderByDescending(o => o.Id))` still counts as the `Orders` collection. It deduplicates repeated include paths and reports once for each risky query chain. A final or chain-prefix explicit `AsSplitQuery()` suppresses the diagnostic; a final explicit `AsSingleQuery()` keeps it active.
 
 Reference-only prefixes before a collection navigation are row-preserving, so they do not split the sibling group. For example, `Include(u => u.Address.Orders)` and `Include(u => u.Profile.Tags)` are still two collection joins under the same root query and LC006 reports them unless the query is split.
 
@@ -97,6 +97,8 @@ db.Users.AsSingleQuery().Include(u => u.Orders).Include(u => u.Roles);  // expli
 db.Users
     .Include(u => u.Orders).ThenInclude(o => o.Comments)
     .Include(u => u.Orders).ThenInclude(o => o.Tags);                   // sibling ThenIncludes under Orders
+db.Users.Include(u => u.Orders.OrderByDescending(o => o.Id)).Include(u => u.Roles); // leftover filtered include
+db.Users.Include(u => u.Orders.Skip(1)).Include(u => u.Roles);           // leftover Skip/Take filtered include
 ```
 
 ### Valid

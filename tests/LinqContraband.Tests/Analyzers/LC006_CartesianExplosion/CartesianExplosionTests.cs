@@ -3,7 +3,7 @@ using VerifyCS = Microsoft.CodeAnalysis.CSharp.Testing.XUnit.AnalyzerVerifier<
 
 namespace LinqContraband.Tests.Analyzers.LC006_CartesianExplosion;
 
-public class CartesianExplosionTests
+public partial class CartesianExplosionTests
 {
     private const string Usings = @"
 using System;
