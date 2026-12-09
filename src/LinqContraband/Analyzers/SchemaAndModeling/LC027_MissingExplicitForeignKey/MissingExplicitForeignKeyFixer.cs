@@ -38,6 +38,18 @@ public sealed partial class MissingExplicitForeignKeyFixer : CodeFixProvider
 
         if (propertyDecl == null) return;
 
+        // A [PrimaryKey] attribute that is present but composite, empty, or
+        // naming a missing property cannot be satisfied by guessing a key
+        // type: do not offer the fix at all.
+        var registrationModel = await context.Document.GetSemanticModelAsync(context.CancellationToken).ConfigureAwait(false);
+        var registrationSymbol = registrationModel?.GetDeclaredSymbol(propertyDecl, context.CancellationToken) as IPropertySymbol;
+        if (registrationSymbol?.Type is INamedTypeSymbol registrationNavType &&
+            TryGetSinglePrimaryKeyAttributeName(registrationNavType, out var registrationKeyName) &&
+            (registrationKeyName == null ||
+             !registrationNavType.GetMembers(registrationKeyName).OfType<IPropertySymbol>()
+                 .Any(property => property.DeclaredAccessibility == Accessibility.Public)))
+            return;
+
         context.RegisterCodeFix(
             CodeAction.Create(
                 "Add foreign key property",
@@ -64,13 +76,26 @@ public sealed partial class MissingExplicitForeignKeyFixer : CodeFixProvider
 
         if (navType != null)
         {
+            // A [PrimaryKey] attribute that is present but composite, empty,
+            // or naming a missing property cannot be satisfied by the int
+            // default below: decline instead of inserting a guessed key type.
+            if (TryGetSinglePrimaryKeyAttributeName(navType, out var attributeKeyName) &&
+                (attributeKeyName == null ||
+                 !navType.GetMembers(attributeKeyName).OfType<IPropertySymbol>()
+                     .Any(property => property.DeclaredAccessibility == Accessibility.Public)))
+                return document;
+
             var pkProp = TryFindConfiguredPrimaryKey(navType, semanticModel, cancellationToken) ??
                          TryFindConventionPrimaryKey(navType);
             if (pkProp != null)
             {
                 fkTypeName = pkProp.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+                // Optional navigations get a nullable FK for reference-type
+                // keys (string?) as well as value-type keys (int?): EF reads
+                // FK nullability as relationship optionality, so a
+                // non-nullable string FK would silently make the
+                // relationship required.
                 nullableForeignKey = navSymbol.NullableAnnotation == NullableAnnotation.Annotated &&
-                                     pkProp.Type.IsValueType &&
                                      pkProp.NullableAnnotation != NullableAnnotation.Annotated;
             }
         }

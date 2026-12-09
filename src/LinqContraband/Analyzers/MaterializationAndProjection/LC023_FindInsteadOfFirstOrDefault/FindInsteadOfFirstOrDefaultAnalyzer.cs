@@ -71,6 +71,13 @@ public sealed partial class FindInsteadOfFirstOrDefaultAnalyzer : DiagnosticAnal
 
         var predicateArg = method.IsExtensionMethod ? invocation.Arguments[1] : invocation.Arguments[0];
         var lambda = predicateArg.Value.UnwrapConversions() as IAnonymousFunctionOperation;
+        if (lambda == null &&
+            predicateArg.Value.UnwrapConversions() is ILocalReferenceOperation hoistedLocal &&
+            hoistedLocal.TryResolveHoistedPredicateLambda(out var hoistedLambda))
+        {
+            lambda = hoistedLambda;
+        }
+
         if (lambda == null) return;
 
         // Analyze predicate body for x.Id == id

@@ -466,4 +466,208 @@ namespace TestApp
         await testObj.RunAsync();
     }
 
+
+    [Fact]
+    public async Task Fixer_WithSinglePartPrimaryKeyAttribute_ShouldInsertStringForeignKey()
+    {
+        var test = EFCoreMock + @"
+namespace TestApp
+{
+    public class Order
+    {
+        public int Id { get; set; }
+        public Customer {|LC027:Customer|} { get; set; }
+    }
+
+    [Microsoft.EntityFrameworkCore.PrimaryKey(nameof(Customer.Code))]
+    public class Customer { public int Id { get; set; } public string Code { get; set; } }
+
+    public class AppDbContext : DbContext
+    {
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Customer> Customers { get; set; }
+    }
+}
+
+namespace Microsoft.EntityFrameworkCore
+{
+    [System.AttributeUsage(System.AttributeTargets.Class)]
+    public class PrimaryKeyAttribute : System.Attribute { public PrimaryKeyAttribute(string propertyName, params string[] additionalPropertyNames) { } }
+}";
+
+        var fixedCode = EFCoreMock + @"
+namespace TestApp
+{
+    public class Order
+    {
+        public int Id { get; set; }
+        public string CustomerId { get; set; }
+        public Customer Customer { get; set; }
+    }
+
+    [Microsoft.EntityFrameworkCore.PrimaryKey(nameof(Customer.Code))]
+    public class Customer { public int Id { get; set; } public string Code { get; set; } }
+
+    public class AppDbContext : DbContext
+    {
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Customer> Customers { get; set; }
+    }
+}
+
+namespace Microsoft.EntityFrameworkCore
+{
+    [System.AttributeUsage(System.AttributeTargets.Class)]
+    public class PrimaryKeyAttribute : System.Attribute { public PrimaryKeyAttribute(string propertyName, params string[] additionalPropertyNames) { } }
+}";
+
+        await new CodeFixTest
+        {
+            TestCode = test,
+            FixedCode = fixedCode,
+            CodeFixTestBehaviors = CodeFixTestBehaviors.SkipLocalDiagnosticCheck
+        }.RunAsync();
+    }
+
+
+    // Iteration 7: composite [PrimaryKey] principal -> fixer must not guess a type.
+    [Fact]
+    public async Task Fixer_WithCompositePrimaryKeyAttribute_ShouldNotInsertForeignKey()
+    {
+        var test = EFCoreMock + @"
+namespace TestApp
+{
+    public class Order
+    {
+        public int Id { get; set; }
+        public Customer {|LC027:Customer|} { get; set; }
+    }
+
+    [Microsoft.EntityFrameworkCore.PrimaryKey(""TenantId"", ""Id"")]
+    public class Customer { public int TenantId { get; set; } public int Id { get; set; } }
+
+    public class AppDbContext : DbContext
+    {
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Customer> Customers { get; set; }
+    }
+}
+
+namespace Microsoft.EntityFrameworkCore
+{
+    [System.AttributeUsage(System.AttributeTargets.Class)]
+    public class PrimaryKeyAttribute : System.Attribute { public PrimaryKeyAttribute(string propertyName, params string[] additionalPropertyNames) { } }
+}";
+
+        await new CodeFixTest
+        {
+            TestCode = test,
+            FixedCode = test,
+            CodeFixTestBehaviors = CodeFixTestBehaviors.SkipLocalDiagnosticCheck
+        }.RunAsync();
+    }
+
+    // Iteration 8: [PrimaryKey] naming a missing property -> decline.
+    [Fact]
+    public async Task Fixer_WithPrimaryKeyAttributeNamingMissingProperty_ShouldNotInsertForeignKey()
+    {
+        var test = EFCoreMock + @"
+namespace TestApp
+{
+    public class Order
+    {
+        public int Id { get; set; }
+        public Customer {|LC027:Customer|} { get; set; }
+    }
+
+    [Microsoft.EntityFrameworkCore.PrimaryKey(""Typo"")]
+    public class Customer { public int Id { get; set; } public string Code { get; set; } }
+
+    public class AppDbContext : DbContext
+    {
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Customer> Customers { get; set; }
+    }
+}
+
+namespace Microsoft.EntityFrameworkCore
+{
+    [System.AttributeUsage(System.AttributeTargets.Class)]
+    public class PrimaryKeyAttribute : System.Attribute { public PrimaryKeyAttribute(string propertyName, params string[] additionalPropertyNames) { } }
+}";
+
+        await new CodeFixTest
+        {
+            TestCode = test,
+            FixedCode = test,
+            CodeFixTestBehaviors = CodeFixTestBehaviors.SkipLocalDiagnosticCheck
+        }.RunAsync();
+    }
+
+
+    // Iteration 17: optional navigation + [PrimaryKey] string key -> nullable FK.
+    [Fact]
+    public async Task Fixer_WithOptionalNavigationAndPrimaryKeyAttribute_ShouldInsertNullableStringForeignKey()
+    {
+        var test = EFCoreMock + @"
+#nullable enable
+namespace TestApp
+{
+    public class Order
+    {
+        public int Id { get; set; }
+        public Customer? {|LC027:Customer|} { get; set; }
+    }
+
+    [Microsoft.EntityFrameworkCore.PrimaryKey(nameof(Customer.Code))]
+    public class Customer { public int Id { get; set; } public string Code { get; set; } }
+
+    public class AppDbContext : DbContext
+    {
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Customer> Customers { get; set; }
+    }
+}
+
+namespace Microsoft.EntityFrameworkCore
+{
+    [System.AttributeUsage(System.AttributeTargets.Class)]
+    public class PrimaryKeyAttribute : System.Attribute { public PrimaryKeyAttribute(string propertyName, params string[] additionalPropertyNames) { } }
+}";
+
+        var fixedCode = EFCoreMock + @"
+#nullable enable
+namespace TestApp
+{
+    public class Order
+    {
+        public int Id { get; set; }
+        public string? CustomerId { get; set; }
+        public Customer? Customer { get; set; }
+    }
+
+    [Microsoft.EntityFrameworkCore.PrimaryKey(nameof(Customer.Code))]
+    public class Customer { public int Id { get; set; } public string Code { get; set; } }
+
+    public class AppDbContext : DbContext
+    {
+        public DbSet<Order> Orders { get; set; }
+        public DbSet<Customer> Customers { get; set; }
+    }
+}
+
+namespace Microsoft.EntityFrameworkCore
+{
+    [System.AttributeUsage(System.AttributeTargets.Class)]
+    public class PrimaryKeyAttribute : System.Attribute { public PrimaryKeyAttribute(string propertyName, params string[] additionalPropertyNames) { } }
+}";
+
+        await new CodeFixTest
+        {
+            TestCode = test,
+            FixedCode = fixedCode,
+            CodeFixTestBehaviors = CodeFixTestBehaviors.SkipLocalDiagnosticCheck
+        }.RunAsync();
+    }
+
 }

@@ -90,7 +90,10 @@ public sealed partial class SingleEntityScalarProjectionAnalyzer
         return false;
     }
 
-    private static bool TryGetPredicateLambda(IInvocationOperation invocation, out IAnonymousFunctionOperation lambda)
+    private static bool TryGetPredicateLambda(
+        IInvocationOperation invocation,
+        out IAnonymousFunctionOperation lambda
+    )
     {
         lambda = null!;
 
@@ -102,9 +105,26 @@ public sealed partial class SingleEntityScalarProjectionAnalyzer
                 lambda = anonymousFunction;
                 return true;
             }
+
+            if (
+                value is ILocalReferenceOperation localReference
+                && TryResolveHoistedPredicateLambda(localReference, out var hoistedLambda)
+            )
+            {
+                lambda = hoistedLambda;
+                return true;
+            }
         }
 
         return false;
+    }
+
+    private static bool TryResolveHoistedPredicateLambda(
+        ILocalReferenceOperation localReference,
+        out IAnonymousFunctionOperation lambda
+    )
+    {
+        return localReference.TryResolveHoistedPredicateLambda(out lambda);
     }
 
     private static INamedTypeSymbol? GetSequenceElementType(ITypeSymbol? type)

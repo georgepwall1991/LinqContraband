@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using LinqContraband.Extensions;
@@ -43,7 +44,86 @@ internal static partial class FindInsteadOfFirstOrDefaultKeyAnalysis
             if (!useConventionFallbackWhenConfigurationUnknown)
                 return null;
 
+            // A class-level [PrimaryKey] attribute outranks [Key]/convention
+            // fallback: a single part names the key, multiple parts are a
+            // composite key with no single lookup property.
+            if (TryGetPrimaryKeyAttributeKey(entityType, out var attributeKey))
+                return attributeKey;
+
+            // A composite key declared with multiple [Key] properties has no
+            // single key property: TryFindPrimaryKey would return the first
+            // part and a single-part predicate would be misread as a complete
+            // primary-key lookup (with a Find fix that cannot work).
+            if (HasCompositeKeyAttribute(entityType))
+                return null;
+
             return entityType.TryFindPrimaryKey();
+        }
+
+        private static bool TryGetPrimaryKeyAttributeKey(ITypeSymbol entityType, out string? keyName)
+        {
+            keyName = null;
+
+            for (var current = entityType; current != null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
+            {
+                foreach (var attr in current.GetAttributes())
+                {
+                    if (attr.AttributeClass is not { Name: "PrimaryKeyAttribute" } primaryKeyAttr ||
+                        primaryKeyAttr.ContainingNamespace?.ToString() != "Microsoft.EntityFrameworkCore")
+                        continue;
+
+                    var names = new List<string>();
+                    foreach (var arg in attr.ConstructorArguments)
+                    {
+                        if (arg.Kind == TypedConstantKind.Array)
+                        {
+                            foreach (var value in arg.Values)
+                            {
+                                if (value.Value is string element)
+                                    names.Add(element);
+                            }
+                        }
+                        else if (arg.Value is string single)
+                        {
+                            names.Add(single);
+                        }
+                    }
+
+                    if (names.Count != 1)
+                        return true;
+
+                    keyName = entityType.GetMembers(names[0]).OfType<IPropertySymbol>()
+                        .Any(property => property.DeclaredAccessibility == Accessibility.Public)
+                        ? names[0]
+                        : null;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool HasCompositeKeyAttribute(ITypeSymbol entityType)
+        {
+            var count = 0;
+            for (var current = entityType; current != null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
+            {
+                foreach (var member in current.GetMembers())
+                {
+                    if (member is not IPropertySymbol prop) continue;
+                    if (prop.DeclaredAccessibility != Accessibility.Public) continue;
+
+                    foreach (var attr in prop.GetAttributes())
+                    {
+                        if (attr.AttributeClass is { Name: "KeyAttribute" } attrClass &&
+                            attrClass.ContainingNamespace?.ToString() == "System.ComponentModel.DataAnnotations" &&
+                            ++count >= 2)
+                            return true;
+                    }
+                }
+            }
+
+            return false;
         }
 
         public void RegisterConfiguredPrimaryKey(IInvocationOperation invocation)

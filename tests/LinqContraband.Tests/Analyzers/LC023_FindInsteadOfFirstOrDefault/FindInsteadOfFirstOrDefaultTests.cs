@@ -374,4 +374,401 @@ namespace LinqContraband.Test
 
         await testObj.RunAsync();
     }
+    // EF precedence: a [Key] attribute wins over the Id convention regardless of
+    // declaration order. TryFindPrimaryKey currently returns the first matching
+    // member in declaration order, so an Id declared before [Key] Code is
+    // mistaken for the primary key: Id predicates false-positive and Code
+    // predicates (the real key lookup) are missed.
+    private const string KeyAttributeMock =
+        @"
+namespace System.ComponentModel.DataAnnotations
+{
+    public class KeyAttribute : System.Attribute { }
+}
+";
+
+    [Fact]
+    public async Task FirstOrDefault_OnNonKeyIdDeclaredBeforeKeyAttribute_ShouldNotTrigger()
+    {
+        var test =
+            @"using Microsoft.EntityFrameworkCore;"
+            + EFCoreMock
+            + KeyAttributeMock
+            + @"
+namespace LinqContraband.Test
+{
+    public class Product
+    {
+        public int Id { get; set; }
+        [System.ComponentModel.DataAnnotations.Key]
+        public string Code { get; set; }
+    }
+
+    public class TestClass
+    {
+        public void TestMethod(DbSet<Product> products)
+        {
+            var result = products.FirstOrDefault(x => x.Id == 1);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task FirstOrDefault_OnKeyAttributeDeclaredAfterId_ShouldTrigger()
+    {
+        var test =
+            @"using Microsoft.EntityFrameworkCore;"
+            + EFCoreMock
+            + KeyAttributeMock
+            + @"
+namespace LinqContraband.Test
+{
+    public class Product
+    {
+        public int Id { get; set; }
+        [System.ComponentModel.DataAnnotations.Key]
+        public string Code { get; set; }
+    }
+
+    public class TestClass
+    {
+        public void TestMethod(DbSet<Product> products)
+        {
+            var result = {|LC023:products.FirstOrDefault(x => x.Code == ""A1"")|};
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task FirstOrDefault_OnCompositeKeyAttributePartialPredicate_ShouldNotTrigger()
+    {
+        var test = @"using Microsoft.EntityFrameworkCore;" + EFCoreMock + KeyAttributeMock + @"
+namespace LinqContraband.Test
+{
+    public class OrderLine
+    {
+        [System.ComponentModel.DataAnnotations.Key]
+        public int TenantId { get; set; }
+        [System.ComponentModel.DataAnnotations.Key]
+        public int Id { get; set; }
+    }
+
+    public class TestClass
+    {
+        public void TestMethod(DbSet<OrderLine> lines)
+        {
+            var result = lines.FirstOrDefault(x => x.Id == 1);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+
+    [Fact]
+    public async Task FirstOrDefault_OnCompositeKeyFirstPartPredicate_ShouldNotTrigger()
+    {
+        var test = @"using Microsoft.EntityFrameworkCore;" + EFCoreMock + KeyAttributeMock + @"
+namespace LinqContraband.Test
+{
+    public class OrderLine
+    {
+        [System.ComponentModel.DataAnnotations.Key]
+        public int TenantId { get; set; }
+        [System.ComponentModel.DataAnnotations.Key]
+        public int Id { get; set; }
+    }
+
+    public class TestClass
+    {
+        public void TestMethod(DbSet<OrderLine> lines)
+        {
+            var result = lines.FirstOrDefault(x => x.TenantId == 1);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task FirstOrDefault_OnBaseKeyAttributeDerivedId_ShouldTriggerOnCodeAndNotOnId()
+    {
+        var codeTest = @"using Microsoft.EntityFrameworkCore;" + EFCoreMock + KeyAttributeMock + @"
+namespace LinqContraband.Test
+{
+    public class BaseEntity
+    {
+        [System.ComponentModel.DataAnnotations.Key]
+        public string Code { get; set; }
+    }
+
+    public class Product : BaseEntity
+    {
+        public int Id { get; set; }
+    }
+
+    public class TestClass
+    {
+        public void TestMethod(DbSet<Product> products)
+        {
+            var result = {|LC023:products.FirstOrDefault(x => x.Code == ""A1"")|};
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(codeTest);
+
+        var idTest = @"using Microsoft.EntityFrameworkCore;" + EFCoreMock + KeyAttributeMock + @"
+namespace LinqContraband.Test
+{
+    public class BaseEntity
+    {
+        [System.ComponentModel.DataAnnotations.Key]
+        public string Code { get; set; }
+    }
+
+    public class Product : BaseEntity
+    {
+        public int Id { get; set; }
+    }
+
+    public class TestClass
+    {
+        public void TestMethod(DbSet<Product> products)
+        {
+            var result = products.FirstOrDefault(x => x.Id == 1);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(idTest);
+    }
+
+
+    private const string PrimaryKeyAttributeMock = @"
+namespace Microsoft.EntityFrameworkCore
+{
+    [System.AttributeUsage(System.AttributeTargets.Class)]
+    public class PrimaryKeyAttribute : System.Attribute { public PrimaryKeyAttribute(string propertyName, params string[] additionalPropertyNames) { } }
+}
+";
+
+    [Fact]
+    public async Task FirstOrDefault_WithSinglePartPrimaryKeyAttribute_ShouldTriggerOnCodeAndNotOnId()
+    {
+        var codeTest = @"using Microsoft.EntityFrameworkCore;" + EFCoreMock + PrimaryKeyAttributeMock + @"
+namespace LinqContraband.Test
+{
+    [Microsoft.EntityFrameworkCore.PrimaryKey(nameof(Product.Code))]
+    public class Product
+    {
+        public int Id { get; set; }
+        public string Code { get; set; }
+    }
+
+    public class TestClass
+    {
+        public void TestMethod(DbSet<Product> products)
+        {
+            var result = {|LC023:products.FirstOrDefault(x => x.Code == ""A1"")|};
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(codeTest);
+
+        var idTest = @"using Microsoft.EntityFrameworkCore;" + EFCoreMock + PrimaryKeyAttributeMock + @"
+namespace LinqContraband.Test
+{
+    [Microsoft.EntityFrameworkCore.PrimaryKey(nameof(Product.Code))]
+    public class Product
+    {
+        public int Id { get; set; }
+        public string Code { get; set; }
+    }
+
+    public class TestClass
+    {
+        public void TestMethod(DbSet<Product> products)
+        {
+            var result = products.FirstOrDefault(x => x.Id == 1);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(idTest);
+    }
+
+    [Fact]
+    public async Task FirstOrDefault_WithCompositePrimaryKeyAttributePartialPredicate_ShouldNotTrigger()
+    {
+        var test = @"using Microsoft.EntityFrameworkCore;" + EFCoreMock + PrimaryKeyAttributeMock + @"
+namespace LinqContraband.Test
+{
+    [Microsoft.EntityFrameworkCore.PrimaryKey(""TenantId"", ""Id"")]
+    public class OrderLine
+    {
+        public int TenantId { get; set; }
+        public int Id { get; set; }
+    }
+
+    public class TestClass
+    {
+        public void TestMethod(DbSet<OrderLine> lines)
+        {
+            var result = lines.FirstOrDefault(x => x.Id == 1);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+
+    [Fact]
+    public async Task FirstOrDefault_WithPrimaryKeyAttributeNamingMissingProperty_ShouldNotTrigger()
+    {
+        var test = @"using Microsoft.EntityFrameworkCore;" + EFCoreMock + PrimaryKeyAttributeMock + @"
+namespace LinqContraband.Test
+{
+    [Microsoft.EntityFrameworkCore.PrimaryKey(""Typo"")]
+    public class Product
+    {
+        public int Id { get; set; }
+        public string Code { get; set; }
+    }
+
+    public class TestClass
+    {
+        public void TestMethod(DbSet<Product> products)
+        {
+            var result = products.FirstOrDefault(x => x.Id == 1);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+
+    // Iteration 12: reversed-operand key predicate.
+    [Fact]
+    public async Task FirstOrDefault_WithReversedKeyOperands_ShouldTrigger()
+    {
+        var test = @"using Microsoft.EntityFrameworkCore;" + EFCoreMock + @"
+namespace LinqContraband.Test
+{
+    public class User { public int Id { get; set; } }
+
+    public class TestClass
+    {
+        public void TestMethod(DbSet<User> users)
+        {
+            var result = {|LC023:users.FirstOrDefault(x => 1 == x.Id)|};
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+
+    // Iteration 13: hoisted single-assignment key predicate.
+    [Fact]
+    public async Task FirstOrDefault_WithHoistedKeyPredicate_ShouldTrigger()
+    {
+        var test = @"using Microsoft.EntityFrameworkCore;" + EFCoreMock + @"
+namespace LinqContraband.Test
+{
+    public class User { public int Id { get; set; } }
+
+    public class TestClass
+    {
+        public void TestMethod(DbSet<User> users)
+        {
+            System.Linq.Expressions.Expression<System.Func<User, bool>> byId = x => x.Id == 1;
+            var result = {|LC023:users.FirstOrDefault(byId)|};
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+
+    // Iteration 19: hoisted predicate reports diagnostic-only (no inline key
+    // value for the fixer to lift), and reassigned hoists stay quiet.
+    [Fact]
+    public async Task HoistedKeyPredicate_FixerShouldNotRewrite()
+    {
+        var test = @"using Microsoft.EntityFrameworkCore;" + EFCoreMock + @"
+namespace LinqContraband.Test
+{
+    public class User { public int Id { get; set; } }
+
+    public class TestClass
+    {
+        public void TestMethod(DbSet<User> users)
+        {
+            System.Linq.Expressions.Expression<System.Func<User, bool>> byId = x => x.Id == 1;
+            var result = {|LC023:users.FirstOrDefault(byId)|};
+        }
+    }
+}";
+
+        await VerifyFix.VerifyCodeFixAsync(test, test);
+    }
+
+    [Fact]
+    public async Task FirstOrDefault_WithReassignedHoistedPredicate_ShouldNotTrigger()
+    {
+        var test = @"using Microsoft.EntityFrameworkCore;" + EFCoreMock + @"
+namespace LinqContraband.Test
+{
+    public class User { public int Id { get; set; } public bool IsActive { get; set; } }
+
+    public class TestClass
+    {
+        public void TestMethod(DbSet<User> users)
+        {
+            System.Linq.Expressions.Expression<System.Func<User, bool>> byId = x => x.Id == 1;
+            byId = x => x.IsActive;
+            var result = users.FirstOrDefault(byId);
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+
+    [Fact]
+    public async Task FirstOrDefault_StaticQueryableWithHoistedKeyPredicate_ShouldTrigger()
+    {
+        var test = @"using Microsoft.EntityFrameworkCore;" + EFCoreMock + @"
+namespace LinqContraband.Test
+{
+    public class User { public int Id { get; set; } }
+
+    public class TestClass
+    {
+        public void TestMethod(DbSet<User> users)
+        {
+            System.Linq.Expressions.Expression<System.Func<User, bool>> byId = x => x.Id == 1;
+            var result = {|LC023:System.Linq.Queryable.FirstOrDefault(users, byId)|};
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
 }

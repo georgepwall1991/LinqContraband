@@ -68,7 +68,35 @@ public sealed partial class MissingOrderByFixer : CodeFixProvider
         // so without this gate the fixer would insert a misleading OrderBy(x => x.Id).
         if (HasKeylessAttribute(entityType)) return;
 
-        var keyName = entityType.TryFindPrimaryKey();
+        // A visible Fluent HasKey/HasNoKey configuration outranks the
+        // attribute/convention discovery below: composite Fluent keys and
+        // HasNoKey() decline here (fluentKeyName stays null), and a single
+        // Fluent key property is used verbatim instead of guessing by
+        // convention.
+        string? keyName;
+        if (
+            TryGetFluentKeyConfiguration(
+                semanticModel,
+                entityType,
+                context.CancellationToken,
+                out var fluentKeyName
+            )
+        )
+        {
+            if (fluentKeyName == null)
+                return;
+            keyName = fluentKeyName;
+        }
+        else if (TryGetSinglePrimaryKeyAttributeName(entityType, out var attributeKeyName))
+        {
+            if (attributeKeyName == null) return;
+            keyName = attributeKeyName;
+        }
+        else
+        {
+            keyName = entityType.TryFindPrimaryKey();
+        }
+
         if (keyName == null) return; // Don't offer fix if we can't determine the primary key
 
         context.RegisterCodeFix(

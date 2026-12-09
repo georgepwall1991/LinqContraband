@@ -47,7 +47,16 @@ public sealed partial class SingleEntityScalarProjectionAnalyzer
 
     private static bool IsPrimaryKeyLookup(IAnonymousFunctionOperation lambda, ITypeSymbol entityType)
     {
-        var primaryKey = entityType.TryFindPrimaryKey();
+        // A single-part equality on one member of a composite key is not a
+        // complete primary-key lookup, so the exemption must not apply.
+        if (HasCompositeKey(entityType))
+            return false;
+
+        // A single-part class-level [PrimaryKey] names the key and outranks
+        // the [Key]/convention discovery below.
+        var primaryKey = TryGetPrimaryKeyAttributeKey(entityType, out var attributeKey)
+            ? attributeKey
+            : entityType.TryFindPrimaryKey();
         if (primaryKey == null)
             return false;
 
@@ -79,5 +88,85 @@ public sealed partial class SingleEntityScalarProjectionAnalyzer
             return false;
 
         return propertyReference.Property.Name == primaryKey;
+    }
+
+    private static bool TryGetPrimaryKeyAttributeKey(ITypeSymbol entityType, out string? keyName)
+    {
+        keyName = null;
+
+        for (var current = entityType; current != null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
+        {
+            foreach (var attr in current.GetAttributes())
+            {
+                if (attr.AttributeClass is not { Name: "PrimaryKeyAttribute" } primaryKeyAttr ||
+                    primaryKeyAttr.ContainingNamespace?.ToString() != "Microsoft.EntityFrameworkCore")
+                    continue;
+
+                var partCount = 0;
+                string? singleName = null;
+                foreach (var arg in attr.ConstructorArguments)
+                {
+                    if (arg.Kind == TypedConstantKind.Array)
+                    {
+                        partCount += arg.Values.Length;
+                        if (arg.Values.Length == 1 && arg.Values[0].Value is string element)
+                            singleName = element;
+                    }
+                    else
+                    {
+                        partCount++;
+                        if (arg.Value is string value)
+                            singleName = value;
+                    }
+                }
+
+                if (partCount != 1)
+                    return true;
+
+                keyName = singleName != null && entityType.GetMembers(singleName).OfType<IPropertySymbol>()
+                        .Any(property => property.DeclaredAccessibility == Accessibility.Public)
+                    ? singleName
+                    : null;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasCompositeKey(ITypeSymbol entityType)
+    {
+        var keyCount = 0;
+        for (var current = entityType; current != null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
+        {
+            foreach (var attr in current.GetAttributes())
+            {
+                if (attr.AttributeClass is { Name: "PrimaryKeyAttribute" } primaryKeyAttr &&
+                    primaryKeyAttr.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+                {
+                    var parts = 0;
+                    foreach (var arg in attr.ConstructorArguments)
+                        parts += arg.Kind == TypedConstantKind.Array ? arg.Values.Length : 1;
+                    if (parts >= 2)
+                        return true;
+                }
+            }
+
+            foreach (var member in current.GetMembers())
+            {
+                if (member is not IPropertySymbol prop) continue;
+                if (prop.DeclaredAccessibility != Accessibility.Public) continue;
+
+                foreach (var attr in prop.GetAttributes())
+                {
+                    if (attr.AttributeClass is { Name: "KeyAttribute" } attrClass &&
+                        attrClass.ContainingNamespace?.ToString() == "System.ComponentModel.DataAnnotations" &&
+                        ++keyCount >= 2)
+                        return true;
+                }
+            }
+        }
+
+        return false;
     }
 }

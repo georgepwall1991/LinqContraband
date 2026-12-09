@@ -422,4 +422,760 @@ class Program {
 
         await testObj.RunAsync();
     }
+    /// <summary>
+    /// The fixer declines composite keys declared via attributes, but a Fluent
+    /// composite key (<c>HasKey(x =&gt; new { x.TenantId, x.Id })</c>) is invisible
+    /// to that check: TryFindPrimaryKey returns "Id" by convention and the fixer
+    /// inserts a partial-key OrderBy(x =&gt; x.Id), which does not guarantee
+    /// deterministic pagination.
+    /// </summary>
+    [Fact]
+    public async Task Skip_NoFix_WhenFluentCompositeKeyDetected()
+    {
+        var test =
+            CommonUsings
+            + MockEfCore
+            + @"
+namespace Microsoft.EntityFrameworkCore.Metadata.Builders
+{
+    public class EntityTypeBuilder<T>
+    {
+        public EntityTypeBuilder<T> HasKey<TProperty>(System.Linq.Expressions.Expression<System.Func<T, TProperty>> keyExpression) => this;
+    }
+}
+namespace Microsoft.EntityFrameworkCore
+{
+    public class ModelBuilder
+    {
+        public Metadata.Builders.EntityTypeBuilder<T> Entity<T>() where T : class => null;
+    }
+}
+
+class Document { public int TenantId { get; set; } public int Id { get; set; } public string Title { get; set; } }
+class AppDbContext : DbContext
+{
+    public DbSet<Document> Documents { get; set; }
+    public void Configure(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Document>().HasKey(x => new { x.TenantId, x.Id });
+    }
+}
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Documents.Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(57, 30)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, test);
+    }
+
+    /// <summary>
+    /// EF precedence: [Key] wins over the Id convention regardless of
+    /// declaration order. TryFindPrimaryKey returns the first matching member,
+    /// so with Id declared before [Key] Code the fixer orders by the non-key
+    /// Id column instead of the actual primary key.
+    /// </summary>
+    [Fact]
+    public async Task Skip_AddsOrderBy_WithKeyAttributeDeclaredAfterId()
+    {
+        var test =
+            CommonUsings
+            + MockEfCore
+            + @"
+class Product { public int Id { get; set; } [Key] public string Code { get; set; } }
+class AppDbContext : DbContext { public DbSet<Product> Products { get; set; } }
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Products.Skip(10);
+    }
+}";
+
+        var fixedCode =
+            CommonUsings
+            + MockEfCore
+            + @"
+class Product { public int Id { get; set; } [Key] public string Code { get; set; } }
+class AppDbContext : DbContext { public DbSet<Product> Products { get; set; } }
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Products.OrderBy(x => x.Code).Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(35, 29)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, fixedCode);
+    }
+
+    private const string FluentKeyMock =
+        @"
+namespace Microsoft.EntityFrameworkCore.Metadata.Builders
+{
+    public class EntityTypeBuilder<T>
+    {
+        public EntityTypeBuilder<T> HasKey<TProperty>(System.Linq.Expressions.Expression<System.Func<T, TProperty>> keyExpression) => this;
+        public EntityTypeBuilder<T> HasKey(params string[] propertyNames) => this;
+        public EntityTypeBuilder<T> HasNoKey() => this;
+    }
+}
+namespace Microsoft.EntityFrameworkCore
+{
+    public class ModelBuilder
+    {
+        public Metadata.Builders.EntityTypeBuilder<T> Entity<T>() where T : class => null;
+    }
+}
+";
+
+    [Fact]
+    public async Task Skip_AddsOrderBy_WithFluentSingleKey()
+    {
+        var test =
+            CommonUsings
+            + MockEfCore
+            + FluentKeyMock
+            + @"
+class Product { public int Id { get; set; } public string Code { get; set; } }
+class AppDbContext : DbContext
+{
+    public DbSet<Product> Products { get; set; }
+    public void Configure(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Product>().HasKey(x => x.Code);
+    }
+}
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Products.Skip(10);
+    }
+}";
+
+        var fixedCode =
+            CommonUsings
+            + MockEfCore
+            + FluentKeyMock
+            + @"
+class Product { public int Id { get; set; } public string Code { get; set; } }
+class AppDbContext : DbContext
+{
+    public DbSet<Product> Products { get; set; }
+    public void Configure(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Product>().HasKey(x => x.Code);
+    }
+}
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Products.OrderBy(x => x.Code).Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(59, 29)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, fixedCode);
+    }
+
+    [Fact]
+    public async Task Skip_NoFix_WhenFluentStringCompositeKeyDetected()
+    {
+        var test =
+            CommonUsings
+            + MockEfCore
+            + FluentKeyMock
+            + @"
+class Document { public int TenantId { get; set; } public int Id { get; set; } }
+class AppDbContext : DbContext
+{
+    public DbSet<Document> Documents { get; set; }
+    public void Configure(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Document>().HasKey(""TenantId"", ""Id"");
+    }
+}
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Documents.Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(59, 30)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, test);
+    }
+
+    [Fact]
+    public async Task Skip_NoFix_WhenFluentHasNoKeyDetected()
+    {
+        var test =
+            CommonUsings
+            + MockEfCore
+            + FluentKeyMock
+            + @"
+class Document { public int Id { get; set; } public string Title { get; set; } }
+class AppDbContext : DbContext
+{
+    public DbSet<Document> Documents { get; set; }
+    public void Configure(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Document>().HasNoKey();
+    }
+}
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Documents.Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(59, 30)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, test);
+    }
+
+    [Fact]
+    public async Task Skip_NoFix_WhenFluentCompositeKeyOnBuilderLocal()
+    {
+        var test = CommonUsings + MockEfCore + FluentKeyMock + @"
+class Document { public int TenantId { get; set; } public int Id { get; set; } }
+class AppDbContext : DbContext
+{
+    public DbSet<Document> Documents { get; set; }
+    public void Configure(ModelBuilder modelBuilder)
+    {
+        var builder = modelBuilder.Entity<Document>();
+        builder.HasKey(x => new { x.TenantId, x.Id });
+    }
+}
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Documents.Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(60, 30)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, test);
+    }
+
+    [Fact]
+    public async Task Skip_AddsOrderBy_WhenFluentCompositeKeyOnOtherEntity()
+    {
+        var test = CommonUsings + MockEfCore + FluentKeyMock + @"
+class Other { public int TenantId { get; set; } public int Id { get; set; } }
+class Document { public int Id { get; set; } public string Title { get; set; } }
+class AppDbContext : DbContext
+{
+    public DbSet<Document> Documents { get; set; }
+    public void Configure(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Other>().HasKey(x => new { x.TenantId, x.Id });
+    }
+}
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Documents.Skip(10);
+    }
+}";
+
+        var fixedCode = CommonUsings + MockEfCore + FluentKeyMock + @"
+class Other { public int TenantId { get; set; } public int Id { get; set; } }
+class Document { public int Id { get; set; } public string Title { get; set; } }
+class AppDbContext : DbContext
+{
+    public DbSet<Document> Documents { get; set; }
+    public void Configure(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Other>().HasKey(x => new { x.TenantId, x.Id });
+    }
+}
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Documents.OrderBy(x => x.Id).Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(60, 30)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, fixedCode);
+    }
+
+    [Fact]
+    public async Task Skip_AddsOrderBy_WithFluentStringSingleKey()
+    {
+        var test = CommonUsings + MockEfCore + FluentKeyMock + @"
+class Product { public int Id { get; set; } public string Code { get; set; } }
+class AppDbContext : DbContext
+{
+    public DbSet<Product> Products { get; set; }
+    public void Configure(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Product>().HasKey(""Code"");
+    }
+}
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Products.Skip(10);
+    }
+}";
+
+        var fixedCode = CommonUsings + MockEfCore + FluentKeyMock + @"
+class Product { public int Id { get; set; } public string Code { get; set; } }
+class AppDbContext : DbContext
+{
+    public DbSet<Product> Products { get; set; }
+    public void Configure(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Product>().HasKey(""Code"");
+    }
+}
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Products.OrderBy(x => x.Code).Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(59, 29)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, fixedCode);
+    }
+
+
+    [Fact]
+    public async Task Skip_AddsOrderBy_WithSinglePartPrimaryKeyAttribute()
+    {
+        var test = CommonUsings + MockEfCore + @"
+namespace Microsoft.EntityFrameworkCore
+{
+    [AttributeUsage(AttributeTargets.Class)]
+    public class PrimaryKeyAttribute : Attribute { public PrimaryKeyAttribute(string propertyName, params string[] additionalPropertyNames) { } }
+}
+
+[Microsoft.EntityFrameworkCore.PrimaryKey(nameof(Product.Code))]
+class Product { public int Id { get; set; } public string Code { get; set; } }
+class AppDbContext : DbContext { public DbSet<Product> Products { get; set; } }
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Products.Skip(10);
+    }
+}";
+
+        var fixedCode = CommonUsings + MockEfCore + @"
+namespace Microsoft.EntityFrameworkCore
+{
+    [AttributeUsage(AttributeTargets.Class)]
+    public class PrimaryKeyAttribute : Attribute { public PrimaryKeyAttribute(string propertyName, params string[] additionalPropertyNames) { } }
+}
+
+[Microsoft.EntityFrameworkCore.PrimaryKey(nameof(Product.Code))]
+class Product { public int Id { get; set; } public string Code { get; set; } }
+class AppDbContext : DbContext { public DbSet<Product> Products { get; set; } }
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Products.OrderBy(x => x.Code).Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(42, 29)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, fixedCode);
+    }
+
+    [Fact]
+    public async Task Skip_NoFix_WhenFluentKeysConflict()
+    {
+        var test = CommonUsings + MockEfCore + FluentKeyMock + @"
+class Product { public int Id { get; set; } public string Code { get; set; } public string Other { get; set; } }
+class AppDbContext : DbContext
+{
+    public DbSet<Product> Products { get; set; }
+    public void Configure(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Product>().HasKey(x => x.Code);
+    }
+    public void ConfigureMore(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Product>().HasKey(x => x.Other);
+    }
+}
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Products.Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(63, 29)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, test);
+    }
+
+
+    [Fact]
+    public async Task Skip_NoFix_WhenFluentStringKeyNamesMissingProperty()
+    {
+        var test = CommonUsings + MockEfCore + FluentKeyMock + @"
+class Product { public int Id { get; set; } public string Code { get; set; } }
+class AppDbContext : DbContext
+{
+    public DbSet<Product> Products { get; set; }
+    public void Configure(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Product>().HasKey(""Typo"");
+    }
+}
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Products.Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(59, 29)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, test);
+    }
+
+    [Fact]
+    public async Task Skip_NoFix_WhenFluentCompositeKeyInConfigurationClass()
+    {
+        var test = CommonUsings + MockEfCore + FluentKeyMock + @"
+class Document { public int TenantId { get; set; } public int Id { get; set; } }
+class DocumentConfiguration
+{
+    public void Configure(Microsoft.EntityFrameworkCore.Metadata.Builders.EntityTypeBuilder<Document> builder)
+    {
+        builder.HasKey(x => new { x.TenantId, x.Id });
+    }
+}
+class AppDbContext : DbContext { public DbSet<Document> Documents { get; set; } }
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Documents.Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(59, 30)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, test);
+    }
+
+
+    // Iteration 1: single-element anonymous Fluent key orders by that member.
+    [Fact]
+    public async Task Skip_AddsOrderBy_WithFluentSingleElementAnonymousKey()
+    {
+        var test = CommonUsings + MockEfCore + FluentKeyMock + @"
+class Product { public int Id { get; set; } public string Code { get; set; } }
+class AppDbContext : DbContext
+{
+    public DbSet<Product> Products { get; set; }
+    public void Configure(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Product>().HasKey(x => new { x.Code });
+    }
+}
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Products.Skip(10);
+    }
+}";
+
+        var fixedCode = CommonUsings + MockEfCore + FluentKeyMock + @"
+class Product { public int Id { get; set; } public string Code { get; set; } }
+class AppDbContext : DbContext
+{
+    public DbSet<Product> Products { get; set; }
+    public void Configure(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Product>().HasKey(x => new { x.Code });
+    }
+}
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Products.OrderBy(x => x.Code).Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(59, 29)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, fixedCode);
+    }
+
+    // Iteration 2: computed Fluent key expression is unclassifiable -> decline.
+    [Fact]
+    public async Task Skip_NoFix_WhenFluentKeyExpressionIsComputed()
+    {
+        var test = CommonUsings + MockEfCore + FluentKeyMock + @"
+class Product { public int Id { get; set; } public string Code { get; set; } }
+class AppDbContext : DbContext
+{
+    public DbSet<Product> Products { get; set; }
+    public void Configure(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Product>().HasKey(x => x.Code.Length);
+    }
+}
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Products.Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(59, 29)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, test);
+    }
+
+    // Iteration 3: array-form single-part [PrimaryKey] names the key.
+    [Fact]
+    public async Task Skip_AddsOrderBy_WithArrayFormSinglePartPrimaryKeyAttribute()
+    {
+        var test = CommonUsings + MockEfCore + @"
+namespace Microsoft.EntityFrameworkCore
+{
+    [AttributeUsage(AttributeTargets.Class)]
+    public class PrimaryKeyAttribute : Attribute { public PrimaryKeyAttribute(params string[] propertyNames) { } }
+}
+
+[Microsoft.EntityFrameworkCore.PrimaryKey(new [] { nameof(Product.Code) })]
+class Product { public int Id { get; set; } public string Code { get; set; } }
+class AppDbContext : DbContext { public DbSet<Product> Products { get; set; } }
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Products.Skip(10);
+    }
+}";
+
+        var fixedCode = CommonUsings + MockEfCore + @"
+namespace Microsoft.EntityFrameworkCore
+{
+    [AttributeUsage(AttributeTargets.Class)]
+    public class PrimaryKeyAttribute : Attribute { public PrimaryKeyAttribute(params string[] propertyNames) { } }
+}
+
+[Microsoft.EntityFrameworkCore.PrimaryKey(new [] { nameof(Product.Code) })]
+class Product { public int Id { get; set; } public string Code { get; set; } }
+class AppDbContext : DbContext { public DbSet<Product> Products { get; set; } }
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Products.OrderBy(x => x.Code).Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(42, 29)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, fixedCode);
+    }
+
+    // Iteration 4: [PrimaryKey] naming a missing property -> decline.
+    [Fact]
+    public async Task Skip_NoFix_WhenPrimaryKeyAttributeNamesMissingProperty()
+    {
+        var test = CommonUsings + MockEfCore + @"
+namespace Microsoft.EntityFrameworkCore
+{
+    [AttributeUsage(AttributeTargets.Class)]
+    public class PrimaryKeyAttribute : Attribute { public PrimaryKeyAttribute(string propertyName, params string[] additionalPropertyNames) { } }
+}
+
+[Microsoft.EntityFrameworkCore.PrimaryKey(""Typo"")]
+class Product { public int Id { get; set; } public string Code { get; set; } }
+class AppDbContext : DbContext { public DbSet<Product> Products { get; set; } }
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Products.Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(42, 29)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, test);
+    }
+
+
+    // Iteration 11: DbContext.Set<T>() source + Fluent composite -> decline.
+    [Fact]
+    public async Task Skip_NoFix_WhenFluentCompositeKeyWithSetSource()
+    {
+        var test = CommonUsings + MockEfCore + FluentKeyMock + @"
+class Document { public int TenantId { get; set; } public int Id { get; set; } }
+class AppDbContext : DbContext
+{
+    public DbSet<Document> Documents { get; set; }
+    public void Configure(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Document>().HasKey(x => new { x.TenantId, x.Id });
+    }
+}
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Set<Document>().Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(59, 36)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, test);
+    }
+
+
+    // Iteration 15: parenthesized source expression.
+    [Fact]
+    public async Task Skip_AddsOrderBy_WithParenthesizedSource()
+    {
+        var test = CommonUsings + MockEfCore + @"
+class User { public int Id { get; set; } }
+class AppDbContext : DbContext { public DbSet<User> Users { get; set; } }
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = (db.Users).Skip(10);
+    }
+}";
+
+        var fixedCode = CommonUsings + MockEfCore + @"
+class User { public int Id { get; set; } }
+class AppDbContext : DbContext { public DbSet<User> Users { get; set; } }
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = (db.Users).OrderBy(x => x.Id).Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(35, 28)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, fixedCode);
+    }
+
+    // Iteration 18: Select projection source has no entity key -> no fix.
+    [Fact]
+    public async Task Skip_NoFix_WhenSourceIsScalarProjection()
+    {
+        var test = CommonUsings + MockEfCore + @"
+class User { public int Id { get; set; } public string Name { get; set; } }
+class AppDbContext : DbContext { public DbSet<User> Users { get; set; } }
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = db.Users.Select(u => u.Name).Skip(10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(35, 46)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, test);
+    }
+
+
+    // Iteration 23: static Queryable.Skip form reports without a broken fix.
+    [Fact]
+    public async Task Skip_StaticQueryableForm_ReportsWithoutFix()
+    {
+        var test = CommonUsings + MockEfCore + @"
+class User { public int Id { get; set; } }
+class AppDbContext : DbContext { public DbSet<User> Users { get; set; } }
+
+class Program {
+    void Main() {
+        var db = new AppDbContext();
+        var q = System.Linq.Queryable.Skip(db.Users, 10);
+    }
+}";
+
+        var expected = VerifyCS
+            .Diagnostic(MissingOrderByAnalyzer.Rule)
+            .WithLocation(35, 39)
+            .WithArguments("Skip");
+        await VerifyCS.VerifyCodeFixAsync(test, expected, test);
+    }
+
 }
