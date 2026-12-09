@@ -36,6 +36,8 @@ Priority is a planning signal: `High` means the analyzer is important and has me
 
 ## Scorecard
 
+> The 2026-12-09 key-precedence and hoisted-predicate pass (LC015/LC023/LC041) raises the full local net10.0 suite to **3,920 tests**.
+
 > The 2026-09-10 LC044 async-completion/entry-state and LC047 entry-linked-dominance passes raise the full local net10.0 suite to **3,460 tests**.
 
 > The 2026-07-29 LC046 final independent-review closure raises the local net10.0 suite to **2,599 tests**.
@@ -1168,5 +1170,15 @@ Current verification (2026-09-10, LC044/LC046/LC047/LC048 helper-identity, async
 Final 5.8.0 verification: 85 focused LC048 tests pass, and the full local net10.0 suite passes 3,269 tests.
 
 Final verification (2026-09-10, helper-identity hardening LC044–LC048 + LC007 fix-all + LC044 async/state modeling + LC047 entry linkage): the full local net10.0 suite passes 3,460 tests.
+
+### 2026-12-09 Key-precedence and hoisted-predicate pass (LC015/LC023/LC041)
+
+| Rule | Change | Why |
+| --- | --- | --- |
+| LC023 | No score change | Red regressions confirmed both directions of the shared `TryFindPrimaryKey` precedence bug: with `Id` declared before `[Key] Code`, LC023 reported `FirstOrDefault(x => x.Id == 1)` (false positive with an unsafe `Find` fix) and stayed silent on `FirstOrDefault(x => x.Code == "A1")` (false negative). `[Key]` now wins over the `Id`/`<Entity>Id` conventions regardless of declaration order, mirroring EF precedence; the convention pass is unchanged. |
+| LC015 | No score change | Red regressions confirmed the fixer offered a partial-key `OrderBy(x => x.Id)` for a Fluent composite key (`HasKey(x => new { x.TenantId, x.Id })`) and ordered by the non-key `Id` column when `[Key] Code` was declared after `Id`. The fixer now scans the compilation for visible `EntityTypeBuilder<T>` `HasKey`/`HasNoKey` calls (same receiver-proof pattern as the LC027 fixer): composite, keyless, and unclassifiable Fluent forms decline the fix, a single Fluent key property is used verbatim, and the `[Key]` precedence fix above corrects the attribute path. External/runtime/non-generic Fluent configuration remains invisible and documented. |
+| LC041 | No score change | Red regressions confirmed the primary-key exemption missed predicates hoisted into a single-assignment `Expression<Func<TEntity, bool>>` local, on both the terminal (`FirstOrDefault(byId)`) and `Where(byId)` shapes. Resolution now accepts exactly one lambda-initialized declaration with no write to the local anywhere in the enclosing operation tree (assignment, compound, increment, deconstruction, by-ref argument); reassigned locals still report, and parameters/fields stay unresolved. The fixer still withholds non-inline rewrites. |
+
+Verification: all 10 new regression tests pass alongside their rule suites (LC015+LC023+LC041+LC027 slices), and the full local net10.0 suite passes 3,920 tests. Scores unchanged: LC015's remaining invisibility is limited to non-source-surface model building, and LC041's parameter/field hoists remain deliberately unresolved. Adversarial follow-up in the same pass confirmed and closed three more edges with red/green regressions and per-fix mutation checks: LC023/LC041 partial composite-key predicates (first `[Key]` part) no longer trigger/exempt, LC015 honours a single-part `[PrimaryKey]` attribute and declines conflicting Fluent keys, and LC041's hoisted-resolution write scan now also covers `??=` coalesce assignment and `ref`-alias writes (local-function and invoked-lambda writes were already caught and are pinned). A further adversarial round extended `[PrimaryKey]` awareness to LC023/LC041/LC027 (single-part names the key, multi-part stays silent/not-exempt, correct foreign-key type) and validated LC015 string-form Fluent key names against real properties, each with red/green probes and per-fix mutation checks. Twenty further adversarial iterations in the same session pinned array-form/computed/single-element Fluent and `[PrimaryKey]` shapes, `DbContext.Set<T>()` sources, reversed operands, nested-block and tuple-declaration hoists, and parenthesized/scalar-projection sources; shared the narrow hoisted-predicate resolver into `Extensions` so LC023 gains the same hoisted-key detection as LC041 (fixer diagnostic-only), declined LC027 fixes for unresolvable `[PrimaryKey]` principals at registration, and made optional-navigation FKs nullable for reference-type keys.
 
 Historical baselines: 2026-06-04 rerun verified 919 tests at 5.5.13; 2026-05-29 deep rescan verified 828 tests at 5.4.12 (840d00b); the 2026-05-14 fine-comb re-audit (six parallel slices, scores moved on 30 of 44 rules) established the harsh calibration and the DS=5 anchors (LC011 FP/T/DS, LC030 DS, LC036 DS/Imp) that remain the reference for what a `5` requires.

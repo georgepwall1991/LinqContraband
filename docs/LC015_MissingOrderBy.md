@@ -49,18 +49,21 @@ var newest = db.Events.OrderByDescending(e => e.OccurredAt).LastOrDefault();
 
 LC015 ships an EF Core-aware code fix that inserts `.OrderBy(x => x.<key>)` immediately before the unordered operator — but it is intentionally conservative. The fix only registers when the entity type's primary key is unambiguous:
 
-- A single property carrying `[Key]` from `System.ComponentModel.DataAnnotations` (including keys declared on a base type).
-- A single property literally named `Id` (case-insensitive).
-- A single property named `<EntityType>Id` (case-insensitive), the EF Core convention for entity-prefixed primary keys.
+- A single property carrying `[Key]` from `System.ComponentModel.DataAnnotations` (including keys declared on a base type). An explicit `[Key]` wins over the `Id`/`<EntityType>Id` conventions regardless of declaration order, mirroring EF Core precedence.
+- A single visible Fluent key property: `modelBuilder.Entity<T>().HasKey(e => e.Code)` (or the single-name string form) is used verbatim, so a non-conventional Fluent key outranks a conventional-looking `Id` property.
+- A single-part class-level `[PrimaryKey(nameof(Code))]` attribute naming a real public property, when no Fluent key configuration is visible.
+- A single property literally named `Id` (case-insensitive), when no `[Key]` or Fluent key is configured.
+- A single property named `<EntityType>Id` (case-insensitive), the EF Core convention for entity-prefixed primary keys, when no `[Key]` or Fluent key is configured.
 
 The fix **does not** register when:
 
 - The entity has two or more `[Key]`-annotated properties (composite key). A partial-key `OrderBy` would not produce deterministic pagination, which is exactly the failure LC015 exists to surface.
+- A visible Fluent configuration declares a composite key (`HasKey(e => new { e.TenantId, e.Id })` or `HasKey("TenantId", "Id")`), calls `HasNoKey()`, declares conflicting single keys in different configuration sites, names a key property that does not exist (string forms are validated), or cannot be classified as naming exactly one key property.
 - The entity is `[Keyless]` (a SQL view or query type, `Microsoft.EntityFrameworkCore.KeylessAttribute`). It has no primary key, so even an `Id`-named property is just an ordinary column — ordering by it is no more deterministic than not ordering, so the fix would be misleading.
 - No `[Key]` attribute is present and the entity has no `Id` or `<EntityType>Id` property (e.g. configured purely via Fluent API, owned types, projections, anonymous types, value tuples).
 - The reported operator is the **misplaced** variant (`OrderBy` after `Skip`/`Take`). Inserting another `OrderBy` would preserve the wrong query shape; the user has to move the existing call instead.
 
-> **Composite keys configured only in Fluent `OnModelCreating`** (`modelBuilder.Entity<T>().HasKey(e => new { e.Id, e.TenantId })`) cannot be detected from source — the analyzer never sees the model. For such an entity with a conventional `Id` property the fix may still register and offer a partial-key `OrderBy(x => x.Id)`; treat the suggestion with care and order by **every** key part by hand (see below).
+> **Fluent configuration visibility:** the fixer scans the compilation for visible `HasKey`/`HasNoKey` calls on `EntityTypeBuilder<T>` and honours them (declining on composite/unclassifiable forms). Configuration that never appears as a visible `EntityTypeBuilder<T>` call in source (external assemblies, runtime-composed model building, the non-generic `Entity(Type)` form) stays invisible, so treat any registered fix on such an entity with care and order by **every** key part by hand (see below).
 
 When the fix does not register, the analyzer still reports the diagnostic. Treat the warning as a prompt to pick the right stable key by hand, using the guidance below.
 
