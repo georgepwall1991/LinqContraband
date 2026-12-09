@@ -57,6 +57,8 @@ db.SaveChanges();
 
 Calling `Attach` after changing `user.Name` snapshots the changed value as the baseline `Unchanged` state, so that write is still silently lost.
 
+Coverage pins leftover reattach receivers the shipped `ctx.Attach` and post-mutation `ctx.Users.Attach` fixtures do not isolate (`ctx.Set<User>().Attach` before mutation, a field-typed `DbSet` attach before mutation, a property `DbSet` attach before mutation). A leftover lookalike `Set` on a non-context helper still reports. Dropping one receiver arm FNs only that pin.
+
 ## Analyzer Logic
 
 ### ID: `LC044`
