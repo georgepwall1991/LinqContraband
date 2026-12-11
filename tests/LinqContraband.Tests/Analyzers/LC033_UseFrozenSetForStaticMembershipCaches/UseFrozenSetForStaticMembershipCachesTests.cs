@@ -4,7 +4,7 @@ using VerifyCS = Microsoft.CodeAnalysis.CSharp.Testing.XUnit.AnalyzerVerifier<
 
 namespace LinqContraband.Tests.Analyzers.LC033_UseFrozenSetForStaticMembershipCaches;
 
-public class UseFrozenSetForStaticMembershipCachesTests
+public partial class UseFrozenSetForStaticMembershipCachesTests
 {
     private const string Usings = @"
 using System;

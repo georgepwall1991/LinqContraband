@@ -55,5 +55,7 @@ private static readonly FrozenSet<string> ElevatedRoles = new string[]
 4. Track every source reference to the field across the compilation and require every usage to be a direct `Contains(...)` call.
 5. Skip any field used in `IQueryable` / expression-tree contexts, passed around through aliases, mutated, enumerated, or touched through any non-`Contains` member.
 
+Coverage pins isolate the leftover 2-arg source constructor (`new HashSet<T>(source, comparer)`), including the fixer's comparer copy onto `ToFrozenSet(comparer)`, a quiet `new HashSet<T>(capacity, comparer)` capacity constructor, and a lookalike `Lookalikes.HashSet<T>` that stays quiet through the BCL type gate. The shipped 1-arg `new HashSet<T>(source)` and `ToHashSet(comparer)` fixtures do not uniquely isolate those arms.
+
 ## Notes
 This rule is intentionally narrow. If there is any ambiguity about initialization, mutability, or usage shape, it stays silent instead of suggesting a speculative rewrite.
