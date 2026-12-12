@@ -9,7 +9,7 @@ namespace LinqContraband.Tests.Analyzers.LC022_ToListInSelectProjection;
 /// EF Core 8+ with a relational provider translates nested ToList/ToArray/ToHashSet in a projection to the same SQL
 /// as the bare collection (checked on 8.0.20 and 10.0.0 with SQLite), and throws on a nested ToDictionary.
 /// </summary>
-public class ToListInSelectProjectionModernEfTests
+public partial class ToListInSelectProjectionModernEfTests
 {
     // The EF Core version is read from the assembly that declares DbContext; here that is the test
     // compilation itself, so its AssemblyVersion stands in for the referenced EF Core package.
