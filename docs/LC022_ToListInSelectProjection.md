@@ -54,6 +54,11 @@ materialized type, such as a `List<T>` navigation projected as `navigation.ToLis
 advisory report. It does not rewrite `ToArray()`, dictionary or set materializers, anonymous or object initializer
 members, or type-changing shapes such as `stringValue.ToList()`.
 
+Coverage pins isolate leftover async materializers (`ToArrayAsync`, `ToHashSetAsync`, `ToDictionaryAsync`) that the
+shipped `ToListAsync` fixture did not uniquely isolate, including the untranslatable wording on nested
+`ToDictionaryAsync` over a mapped collection, a withheld fixer rewrite, and a lookalike `ToArrayAsync` that does not
+read the `Select` parameter.
+
 ## Samples
 
 See `samples/LinqContraband.Sample/Samples/LC022_ToListInSelectProjection/` for a focused example.

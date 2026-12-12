@@ -12,7 +12,7 @@ using VerifyFix = Microsoft.CodeAnalysis.CSharp.Testing.XUnit.CodeFixVerifier<
 
 namespace LinqContraband.Tests.Analyzers.LC022_ToListInSelectProjection;
 
-public class ToListInSelectProjectionTests
+public partial class ToListInSelectProjectionTests
 {
     private const string Usings = @"
 using System;
