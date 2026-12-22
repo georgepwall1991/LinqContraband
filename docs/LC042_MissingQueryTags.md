@@ -58,6 +58,8 @@ var users = db.Users
    | A predicate or selector passed to the terminal method, as in `Count(o => o.IsOpen)` | 1 |
    | `AsNoTracking`, `AsNoTrackingWithIdentityResolution`, `AsTracking`, `AsSplitQuery`, `AsSingleQuery`, `IgnoreQueryFilters`, `IgnoreAutoIncludes`, `AsQueryable` | 0 |
 
+Coverage pins leftover `QueryOptionOperators` names the grouped `AsNoTracking().IgnoreQueryFilters().AsSplitQuery()` quiet case and leftover `AsTracking`/`AsSingleQuery`/`IgnoreAutoIncludes`/`AsNoTrackingWithIdentityResolution` pins do not isolate (`AsNoTracking`, `IgnoreQueryFilters`, `AsSplitQuery` walking through a filter-sort-page crime). Dropping leftover `AsQueryable` from `ZeroWeightQueryableOperators` makes `db.Orders.AsQueryable().Where.Select.ToList` report (weight 3) while two ordinary operators stay quiet. A leftover lookalike `AsNoTracking` on an unrelated queryable stays quiet. Does not restage leftover async terminals owned by draft #793.
+
 3. Report on the terminal method when the chain has no tag, starts at a `DbSet` or `DbContext.Set<T>()`, and scores at least the threshold (3 by default).
 
 Query syntax (`from ... join ... where ... select`) is scored the same way as the method chain it compiles to.
@@ -100,6 +102,7 @@ In a multi-line chain the tag goes on its own line. A comment or `#pragma` above
 
 ```csharp
 db.Orders.Where(o => o.Total > 0).OrderBy(o => o.Id).Take(10).ToList();
+db.Orders.AsNoTracking().Where(o => o.Total > 0).OrderBy(o => o.Id).Take(10).ToList();
 db.Orders.Where(o => o.Total > 0).OrderBy(o => o.Id).Take(10).ToHashSet();
 db.Orders.Join(db.Customers, o => o.CustomerId, c => c.Id, (o, c) => c.Name).Where(n => n != null).ToList();
 db.Orders.GroupJoin(db.Customers, o => o.CustomerId, c => c.Id, (o, cs) => o).Where(o => o.Total > 0).ToList();
@@ -110,6 +113,7 @@ await db.Orders.Where(o => o.Total > 0).Distinct().CountAsync(o => o.CustomerId 
 
 ```csharp
 db.Orders.AsNoTracking().Where(o => o.Total > 0).Select(o => o.Id).ToList();
+db.Orders.AsQueryable().Where(o => o.Total > 0).Select(o => o.Id).ToList();
 db.Orders.Where(o => o.Total > 0).OrderBy(o => o.Id).Take(10).TagWith("orders").ToList();
 cachedOrders.AsQueryable().Where(o => o.Total > 0).OrderBy(o => o.Id).Take(10).ToList();
 ```
