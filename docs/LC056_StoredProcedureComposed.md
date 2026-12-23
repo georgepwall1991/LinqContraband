@@ -51,12 +51,13 @@ Use `AsAsyncEnumerable()` for an asynchronous pipeline. If the filter matters fo
 Coverage pins leftover EF composing names that the shipped `Include`/`CountAsync`/`FirstOrDefaultAsync` fixtures and leftover `ExecuteDelete`/`ExecuteUpdate` pins do not isolate (`ThenInclude`, `AnyAsync`, `AllAsync`, `AverageAsync`, `ContainsAsync`, `LongCountAsync`, `ElementAtAsync`/`ElementAtOrDefaultAsync`, `FirstAsync`, `LastAsync`/`LastOrDefaultAsync`, `MaxAsync`/`MinAsync`, `SingleAsync`/`SingleOrDefaultAsync`, `SumAsync`). A leftover name on an unrelated queryable stays quiet. Does not restage leftover pass-through files.
 
 2. Walk back through operators that leave the SQL unchanged: `AsNoTracking`, `AsNoTrackingWithIdentityResolution`, `AsTracking`, `IgnoreQueryFilters`, `IgnoreAutoIncludes`, `TagWith`, `TagWithCallSite`, `AsSplitQuery`, `AsSingleQuery`, and `AsQueryable`.
-3. Report when the walk reaches `FromSql`, `FromSqlRaw`, `FromSqlInterpolated`, `Database.SqlQuery` or `Database.SqlQueryRaw` whose SQL, a constant or the text before the first interpolation hole, starts with `EXEC` or `EXECUTE` after whitespace and SQL comments. EF Core skips the same whitespace and comments before its own check.
+3. Report when the walk reaches `FromSql`, `FromSqlRaw`, `FromSqlInterpolated`, `Database.SqlQuery` or `Database.SqlQueryRaw` whose SQL, a constant or the text before the first interpolation hole, starts with `EXEC` or `EXECUTE` after whitespace and SQL comments. EF Core skips the same whitespace and comments before its own check. Coverage pins leftover `StartsWithExec` arms the shipped `EXEC dbo.GetBlogs` and combined whitespace/comment fixtures do not isolate (`EXEC` at the end of the SQL text, `EXEC` followed by a tab). An unclosed `--` or `/*` comment stays quiet.
 
 ## When it stays quiet (non-goals)
 
 - Operators that run the SQL unchanged: `ToList`, `ToListAsync`, `ToArray`, `AsEnumerable`, `AsAsyncEnumerable`, `foreach`, `Load`, and anything after them.
 - SQL that starts with `SELECT` or `WITH`, or with another word such as `EXECUTIONS_VIEW`.
+- Unclosed SQL comments (`-- EXEC dbo.GetBlogs` with no newline, `/* EXEC dbo.GetBlogs` with no `*/`): the start of the SQL is not known, so the analyzer stays quiet.
 - SQL whose start is not known at compile time: a variable, or an interpolation hole at the start.
 - Raw SQL queries stored in a local and composed later, or passed through a project helper method. Only fluent chains are followed.
 - Other statements EF Core cannot compose over, such as `CALL` or `DECLARE`. Only `EXEC` and `EXECUTE` are recognized.
