@@ -13,7 +13,9 @@ namespace LinqContraband.Tests.Analyzers.LC031_UnboundedQueryMaterialization;
 /// Dropping <c>TakeWhile</c> FNs only <see cref="TakeWhile_ThenToList_StaysQuiet"/>.
 /// Dropping <c>All</c> FNs only <see cref="All_KeyedGroup_StaysQuiet"/>.
 /// Dropping <c>ExecuteUpdate</c> from the keyed-group exclusion FNs only
-/// <see cref="ExecuteUpdate_KeyedGroup_StillReports"/>.
+/// <see cref="ExecuteUpdate_KeyedGroup_StillReports"/>. Leftover
+/// <c>ExecuteDelete</c>/<c>ExecuteDeleteAsync</c> keyed-group exclusions live
+/// in <c>UnboundedQueryMaterializationLeftoverExecuteDeleteCoverageTests</c>.
 /// <c>Find</c>/<c>FindAsync</c> cannot isolate: <c>DbSet.Find</c> returns the
 /// entity, so it never appears as the previous invocation of a collection
 /// materializer. <c>First</c>/<c>Single</c>/<c>Last</c> after
@@ -23,7 +25,7 @@ namespace LinqContraband.Tests.Analyzers.LC031_UnboundedQueryMaterialization;
 /// Do not add a second <c>ToList</c>, <c>ToArray</c>, <c>ToLookup</c> or
 /// <c>Take</c> pin.
 /// </summary>
-public sealed class UnboundedQueryMaterializationCoverageTests
+public sealed partial class UnboundedQueryMaterializationCoverageTests
 {
     private const string Usings = @"
 using System;
@@ -101,6 +103,9 @@ namespace TestApp
             Task.FromResult(0L);
         public static int ExecuteUpdate<TKey, T>(this IGrouping<TKey, T> source) => 0;
         public static Task<int> ExecuteUpdateAsync<TKey, T>(this IGrouping<TKey, T> source) =>
+            Task.FromResult(0);
+        public static int ExecuteDelete<TKey, T>(this IGrouping<TKey, T> source) => 0;
+        public static Task<int> ExecuteDeleteAsync<TKey, T>(this IGrouping<TKey, T> source) =>
             Task.FromResult(0);
     }
 }
