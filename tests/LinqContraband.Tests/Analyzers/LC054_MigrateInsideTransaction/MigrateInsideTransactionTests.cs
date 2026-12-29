@@ -70,6 +70,8 @@ namespace Microsoft.EntityFrameworkCore.Infrastructure
         public Task CommitTransactionAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
         public void RollbackTransaction() { }
         public Task RollbackTransactionAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public void UseTransaction(object transaction) { }
+        public Task UseTransactionAsync(object transaction, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public IDbContextTransaction CurrentTransaction => null;
         public IExecutionStrategy CreateExecutionStrategy() => null;
     }
