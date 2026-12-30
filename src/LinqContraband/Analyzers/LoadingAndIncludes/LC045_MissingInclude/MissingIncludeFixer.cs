@@ -43,7 +43,9 @@ public sealed partial class MissingIncludeFixer : CodeFixProvider
                 continue;
             }
 
-            if (diagnostic.AdditionalLocations.Count == 0)
+            // A repository may materialize the query in a different document.
+            if (diagnostic.AdditionalLocations.Count == 0 ||
+                diagnostic.AdditionalLocations[0].SourceTree != root?.SyntaxTree)
                 continue;
 
             var querySourceNode = root?.FindNode(diagnostic.AdditionalLocations[0].SourceSpan, getInnermostNodeForTie: true);

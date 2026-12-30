@@ -11,6 +11,18 @@ namespace LinqContraband.Tests.Analyzers.LC007_NPlusOneLooper;
 /// </summary>
 public partial class NPlusOneLooperTests
 {
+    [Theory]
+    [InlineData("")]
+    [InlineData("static")]
+    public Task ReassignedReadonlyDelegateIsNotTheInitializer(string modifier) =>
+        VerifyCS.VerifyAnalyzerAsync(HelperProgram($@"
+    {modifier} readonly System.Func<MyDbContext, int, User> load = (db, id) => db.Users.Find(id);
+    {modifier} Program() {{ load = (db, id) => new User(); }}
+    void Run(int[] ids)
+    {{
+        foreach (var id in ids) load(_db, id);
+    }}"));
+
     private const string InterfaceRepository = @"
 interface IRepository
 {

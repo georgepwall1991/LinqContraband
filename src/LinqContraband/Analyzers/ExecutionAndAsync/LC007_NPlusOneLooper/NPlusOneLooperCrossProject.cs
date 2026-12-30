@@ -81,7 +81,10 @@ internal static partial class NPlusOneLooperAnalysis
         if (method.MethodKind != MethodKind.Ordinary || method.IsExtern || method.ContainingType is not { } containingType)
             return false;
 
-        if (!GetHelperTargets(method, isVirtual, receiverType, cache, cancellationToken).IsEmpty)
+        // A direct metadata target may summarize only one kind of execution.
+        // Keep the graph edge so the scanner can still resolve the others.
+        if ((isVirtual || method.DeclaringSyntaxReferences.Length != 0) &&
+            !GetHelperTargets(method, isVirtual, receiverType, cache, cancellationToken).IsEmpty)
             return false;
 
         char kind;
