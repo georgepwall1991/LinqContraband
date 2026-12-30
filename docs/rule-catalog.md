@@ -898,7 +898,7 @@ body_class: page-rule-catalog
         <span class="pill pill--warning">Warning</span>
       </span>
       <h3>Migrate called inside a user transaction</h3>
-      <p class="rule-card__summary">Flags EF Core Database.Migrate() and MigrateAsync() calls inside a transaction begun on the same context, which EF Core 9 and later reject at startup.</p>
+      <p class="rule-card__summary">Flags EF Core Database.Migrate() and MigrateAsync() calls inside a transaction begun on the same context, which can cause a warning or failure in EF Core 9 and later.</p>
       <span class="rule-card__meta">
         <span>Reliability</span>
         <span class="pill pill--fix">Code fix</span>

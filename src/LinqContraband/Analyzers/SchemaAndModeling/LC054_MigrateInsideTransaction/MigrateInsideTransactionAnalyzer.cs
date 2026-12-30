@@ -17,7 +17,7 @@ namespace LinqContraband.Analyzers.LC054_MigrateInsideTransaction;
 /// <remarks>
 /// <para><b>Why this matters:</b> from EF Core 9, migrations manage their own transaction, execution strategy and
 /// database lock. When the context already has a transaction from <c>BeginTransaction</c>, <c>Migrate</c> raises
-/// <c>MigrationsUserTransactionWarning</c>, which EF Core treats as an error by default, so the app fails at startup.
+/// <c>MigrationsUserTransactionWarning</c>, which can become an exception depending on warning and retry settings.
 /// Wrapping migrations in a transaction was the recommended resilient pattern before EF Core 9.</para>
 /// </remarks>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
@@ -28,10 +28,10 @@ public sealed class MigrateInsideTransactionAnalyzer : DiagnosticAnalyzer
     private static readonly LocalizableString Title = "Migrate called inside a user transaction";
 
     private static readonly LocalizableString MessageFormat =
-        "'{0}' runs inside the transaction from '{1}' on the same context; EF Core 9 and later throw instead of applying migrations";
+        "'{0}' runs inside the transaction from '{1}' on the same context. Let EF Core manage the migration transaction to avoid warnings or failures";
 
     private static readonly LocalizableString Description =
-        "From EF Core 9, Migrate and MigrateAsync start their own transaction and take a migration lock. A transaction already open on the context raises MigrationsUserTransactionWarning, which is an error by default. Call Migrate without the surrounding transaction.";
+        "From EF Core 9, Migrate and MigrateAsync start their own transaction and take a migration lock. A transaction already open on the context raises MigrationsUserTransactionWarning, which can cause a failure under a retrying execution strategy or strict warning configuration. Call Migrate without the surrounding transaction.";
 
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId,
@@ -54,7 +54,7 @@ public sealed class MigrateInsideTransactionAnalyzer : DiagnosticAnalyzer
 
     private static void InitializeCompilation(CompilationStartAnalysisContext context)
     {
-        // Only EF Core 9 and later refuse a user transaction; before that it was the documented pattern.
+        // Only EF Core 9 and later expose this warning; before that it was the documented pattern.
         var eventIds = context.Compilation.GetTypeByMetadataName(MigrateInsideTransactionScope.RelationalEventIdTypeName);
         if (eventIds == null || eventIds.GetMembers(MigrateInsideTransactionScope.WarningName).IsEmpty) return;
 

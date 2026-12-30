@@ -3,12 +3,12 @@ using Microsoft.EntityFrameworkCore;
 
 namespace LinqContraband.Sample.Samples.LC054_MigrateInsideTransaction;
 
-// Not called from Program: the sample context uses the in-memory provider, which cannot run migrations.
+// Not called from Program: the sample database has no application migrations.
 public static class MigrateInsideTransactionSample
 {
     public static async Task DemonstrateViolationAsync(AppDbContext db, CancellationToken cancellationToken)
     {
-        // VIOLATION: the pre-EF Core 9 resilient-migration pattern. EF Core 9+ throws because
+        // VIOLATION: the pre-EF Core 9 resilient-migration pattern can warn or fail when
         // MigrateAsync starts inside a transaction the code already opened on the same context.
         await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
         {
