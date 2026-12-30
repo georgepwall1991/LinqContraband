@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- LC007 and LC010 recognize foreach and per-element callback inputs capped at one element, including LINQ filters and projections after Take(1).
+- LC045 follows the final tracking switch on preloads and reads, including the QueryTrackingBehavior overload of AsTracking.
+- LC046 detects concurrent calls through a nonvirtual DbSet property that returns `Set<T>()` on the same context.
+
 - LC057 honors scalar DefaultIfEmpty and reports empty aggregate risks when a filter invalidates an earlier row check.
 - LC060 detects EF async calls on more LINQ to Objects sequences, including Empty, Range, Repeat and Append. It allocates the set used to track local variables only when following a local.
 - LC062 recognizes sub-millisecond tick constants as polls and still reports an unguarded Result after the poll.

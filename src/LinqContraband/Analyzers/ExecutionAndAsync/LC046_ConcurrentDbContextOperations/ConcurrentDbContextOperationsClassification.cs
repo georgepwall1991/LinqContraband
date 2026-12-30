@@ -856,7 +856,8 @@ public sealed partial class ConcurrentDbContextOperationsAnalyzer
 
             case IPropertyReferenceOperation propertyReference
                 when propertyReference.Property.Type.IsDbSet() &&
-                     IsSourceVisibleAutoProperty(propertyReference.Property) &&
+                     (IsSourceVisibleAutoProperty(propertyReference.Property) ||
+                      IsDirectSetGetter(propertyReference.Property, executableRoot.SemanticModel, cancellationToken)) &&
                      PropertyHasNoWritesBefore(
                          executableRoot,
                          propertyReference.Property,
@@ -1584,6 +1585,29 @@ public sealed partial class ConcurrentDbContextOperationsAnalyzer
         }
 
         return false;
+    }
+
+    // A direct this.Set<T>() getter has the same context as its receiver.
+    // Do not assume this for a forwarded set, a virtual getter or a lookalike.
+    private static bool IsDirectSetGetter(IPropertySymbol property, SemanticModel? model, CancellationToken token)
+    {
+        if (model == null || property.IsVirtual || property.IsOverride || property.SetMethod != null ||
+            property.DeclaringSyntaxReferences.Length != 1)
+            return false;
+
+        var syntax = property.DeclaringSyntaxReferences[0];
+        if (!model.Compilation.ContainsSyntaxTree(syntax.SyntaxTree) ||
+            syntax.GetSyntax(token) is not PropertyDeclarationSyntax
+            {
+                ExpressionBody.Expression: InvocationExpressionSyntax { ArgumentList.Arguments.Count: 0 } expression
+            })
+            return false;
+
+        var getterModel = syntax.SyntaxTree == model.SyntaxTree ? model : model.Compilation.GetSemanticModel(syntax.SyntaxTree);
+        return getterModel.GetOperation(expression, token) is IInvocationOperation
+               {
+                   Instance: IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance }
+               } call && IsDbContextSetInvocation(call);
     }
 
     private static bool IsSourceVisibleAutoProperty(IPropertySymbol property)

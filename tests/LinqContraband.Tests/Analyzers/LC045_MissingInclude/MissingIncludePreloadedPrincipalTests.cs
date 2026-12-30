@@ -16,6 +16,9 @@ public partial class MissingIncludeEdgeCasesTests
     [InlineData("db.Set<Customer>().Load();", "db.Orders.Where(o => o.Id > 0).ToList()")]
     [InlineData("db.Customers.Include(c => c.Address).Load();", "db.Orders.ToList()")]
     [InlineData("db.Customers.OrderBy(c => c.Id).AsTracking().Load();", "db.Orders.AsTracking().ToList()")]
+    [InlineData("db.Customers.AsNoTracking().AsTracking().Load();", "db.Orders.ToList()")]
+    [InlineData("db.Customers.AsNoTrackingWithIdentityResolution().AsTracking().Load();", "db.Orders.ToList()")]
+    [InlineData("db.Customers.AsTracking(QueryTrackingBehavior.TrackAll).Load();", "db.Orders.ToList()")]
     public async Task TestInnocent_PrincipalsLoadedBeforeTheQuery_StaysQuiet(string preload, string query)
     {
         await VerifyOriginFlowAsync(
@@ -206,6 +209,9 @@ public partial class MissingIncludeEdgeCasesTests
     [InlineData("db.Customers.AsNoTracking().Load();", "db.Orders.ToList()")]
     [InlineData("db.Customers.Load();", "db.Orders.AsNoTracking().ToList()")]
     [InlineData("db.Customers.Load();", "db.Orders.AsNoTrackingWithIdentityResolution().ToList()")]
+    [InlineData("db.Customers.AsTracking().AsNoTracking().Load();", "db.Orders.ToList()")]
+    [InlineData("db.Customers.AsTracking(QueryTrackingBehavior.NoTracking).Load();", "db.Orders.ToList()")]
+    [InlineData("db.Customers.Load();", "db.Orders.AsTracking(QueryTrackingBehavior.NoTrackingWithIdentityResolution).ToList()")]
     // Another table.
     [InlineData("db.Products.Load();", "db.Orders.ToList()")]
     // Another context.

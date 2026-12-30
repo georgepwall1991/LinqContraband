@@ -67,6 +67,13 @@ class Program
     [InlineData("new List<int> { 1, 2, 3 }")]
     [InlineData("new HashSet<int> { first, second }")]
     [InlineData("new Wanted { 1, 2 }")]
+    [InlineData("ids.Take(0)")]
+    [InlineData("ids.Take(1).Where(id => id > 0)")]
+    [InlineData("ids.AsQueryable().Take(1).Select(id => id)")]
+    [InlineData("Enumerable.Take(count: 1, source: ids)")]
+    [InlineData("Enumerable.Range(42, 1)")]
+    [InlineData("Enumerable.Repeat(first, 1)")]
+    [InlineData("Enumerable.Empty<int>()")]
     public Task LoopOverAListWrittenInTheSource_IsQuiet(string source) =>
         VerifyCS.VerifyAnalyzerAsync(FixedSourceProgram(@"foreach (var id in " + source + @")
         {
@@ -137,6 +144,13 @@ class Program
     public Task LoopOverALocalThatHoldsTheList_IsQuiet(string body) =>
         VerifyCS.VerifyAnalyzerAsync(FixedSourceProgram(body));
 
+    [Theory]
+    [InlineData("ids.Take(1)")]
+    [InlineData("ids.Take(1).Where(x => x > 0)")]
+    public Task PerElementLambdaOverOneItem_IsQuiet(string source) =>
+        VerifyCS.VerifyAnalyzerAsync(FixedSourceProgram(
+            "var users = " + source + ".Select(id => db.Users.First(u => u.Id == id)).ToList();"));
+
     [Fact]
     public Task PerElementLambdaOverAListWrittenInTheSource_IsQuiet() =>
         VerifyCS.VerifyAnalyzerAsync(FixedSourceProgram(
@@ -149,6 +163,10 @@ class Program
     [InlineData("new List<int>(ids) { 0 }")]
     [InlineData("new Wanted { Items = ids }")]
     [InlineData("Enumerable.Range(0, count)")]
+    [InlineData("ids.Take(count)")]
+    [InlineData("ids.Take(2)")]
+    [InlineData("ids.Take(1).Concat(ids)")]
+    [InlineData("ids.Take(1).SelectMany(id => ids)")]
     [InlineData("ids")]
     public Task LoopOverASequenceSizedByData_StillReports(string source) =>
         VerifyCS.VerifyAnalyzerAsync(FixedSourceProgram(@"foreach (var id in " + source + @")

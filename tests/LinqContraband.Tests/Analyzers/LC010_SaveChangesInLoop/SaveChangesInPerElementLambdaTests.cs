@@ -57,6 +57,7 @@ class Program
     [InlineData("await Task.WhenAll(items.Select(item => {|LC010:db.SaveChangesAsync()|}));")]
     [InlineData("await Task.WhenAll(items.Select(async item => await {|LC010:db.SaveChangesAsync()|}));")]
     [InlineData("Parallel.ForEach(items, item => { {|LC010:db.SaveChanges()|}; });")]
+    [InlineData("var written = items.Take(2).Select(item => {|LC010:db.SaveChanges()|}).ToList();")]
     public Task SaveInPerElementLambda_Reports(string body) =>
         VerifyCS.VerifyAnalyzerAsync(Program(body));
 
@@ -68,6 +69,8 @@ class Program
     [InlineData("var saved = await Task.Run(() => db.SaveChanges());")]
     [InlineData("Func<int, int> save = item => db.SaveChanges();")]
     [InlineData("var total = items.Aggregate(0, (sum, item) => sum + item, sum => db.SaveChanges());")]
+    [InlineData("var written = items.Take(1).Select(item => db.SaveChanges()).ToList();")]
+    [InlineData("var written = items.Take(1).Where(x => true).Select(item => db.SaveChanges()).ToList();")]
     public Task SaveInLambda_OwnContextOrNotPerElement_IsQuiet(string body) =>
         VerifyCS.VerifyAnalyzerAsync(Program(body));
 

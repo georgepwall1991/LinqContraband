@@ -1,5 +1,7 @@
 # Analyzer Health
 
+LC007, LC010, LC045 and LC046 have 109 executable workload checks in `tools/BloodRowLimit`. They cover single-item loops, relationship fix-up and overlapping operations through DbSet getters. Scores are unchanged.
+
 LC057 and LC060 were checked against 57 EF Core terminal calls. LC062 was checked against 18 TimeSpan waits. See `tools/BloodRowLimit` for the executable Blood models. Scores are unchanged.
 
 LC003, LC005, LC015, LC050 and LC056 now agree with all 241 Blood and EF Core probes in `tools/BloodRowLimit`. Comparing equivalent sample spellings also exposed an LC011 false positive on escaped fluent configuration names. Scores are unchanged.
