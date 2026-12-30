@@ -1,6 +1,6 @@
 # Testing LinqContraband rules with Blood
 
-This standalone experiment compares the [managed SQL scanner](../../src/LinqContraband/Analyzers/MaterializationAndProjection/LC031_UnboundedQueryMaterialization/UnboundedQueryMaterializationRawSql.cs) with [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and checks five other rules against EF Core 10.0.15 on SQLite. The NuGet package has no native dependency.
+This standalone experiment compares the [managed SQL scanner](../../src/LinqContraband/Analyzers/MaterializationAndProjection/LC031_UnboundedQueryMaterialization/UnboundedQueryMaterializationRawSql.cs) with [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and tests additional rules with EF Core 10.0.15 and 11.0.1 on SQLite. The NuGet package has no native dependency.
 
 ## LC031 row limits
 
@@ -17,11 +17,11 @@ The old scanner at `64ce439` built a list of uppercase strings. It accepted the 
 | `10` | 10 | 10 | No | No | No |
 | `10 OFFSET 3` | 10 | 10 | No | No | No |
 | `-1` | 100 | 1,000 | Yes | Yes | Yes |
-| `2+3` | 5 | 5 | No | No | Yes |
+| `2+3` | 5 | 5 | No | No | No |
 
-SQLite treats a negative count as unlimited. The comma form puts the offset first. The driver also compares the C# helper with SQLite on 100 generated additions and subtractions using both forms. These handpicked cases cannot estimate production error rates. A plain SQL parameter still counts as bounded even though its runtime value could be negative.
+SQLite treats a negative count as unlimited. The comma form puts the offset first. The driver also compares both scanners with SQLite on 100 generated additions and subtractions using both forms. These handpicked cases cannot estimate production error rates. A plain SQL parameter still counts as bounded even though its runtime value could be negative.
 
-The [Blood scanner](native/rowlimit.blood) agrees with the original 39 fixtures. Two dynamic inputs stop before the SQL helper. Of the 21 added fixtures, Blood differs from the expected C# decision on four. It flags `LIMIT 2+3`, `LIMIT 8-3` and `LIMIT (10) FOR UPDATE`, and misses `TOP 100.0 PERCENT`. Only SQLite queries were executed. Other dialects rely on fixture expectations.
+The [Blood scanner](native/rowlimit.blood) checks one literal addition or subtraction, rejects overflow and negative counts, accepts a trailing FOR clause and conservatively rejects decimal TOP. The driver now fails on differences in all 60 fixtures, the eight SQLite cases and 100 generated arithmetic checks. Two dynamic fixtures stop at C# constant extraction. Only SQLite queries were executed. Other dialects rely on fixture expectations.
 
 ## Five more rules
 
@@ -41,15 +41,20 @@ For ordering, the driver checks the final method name span, compares SQL before 
 
 ## Catalog comparison
 
-`--samples` compiles the sample Data and Samples directories with Roslyn and EF Core 10. It checks that all 63 catalog IDs fire on the original inputs. It then escapes member names, adds parentheses around chained calls and wraps value-returning simple lambda bodies in parentheses in separate runs. [Blood](native/samples.blood) compares sorted observations by rule, file and line including duplicate warnings. These checks can detect syntax sensitivity but cannot prove that a warning present or absent across all versions is correct. They do not port the remaining analyzers to Blood. Review changes in diagnostic locations and overload resolution before classifying a difference as a bug.
+`--samples` compiles the sample Data and Samples directories with Roslyn. The baseline must cover the 63 catalog IDs on EF Core 10. On EF Core 11 the baseline must cover 62 because LC051 defers to EF1004, which is checked separately by SampleDiagnosticsVerifier. Four independent rewrites escape identifiers outside attributes, parenthesize local and parameter receivers, parenthesize chained calls and parenthesize value-returning simple lambda bodies. [Blood](native/samples.blood) compares sorted observations by rule, file and line including duplicate warnings. These checks can detect syntax sensitivity but cannot prove that a warning present or absent across all versions is correct. They do not port the remaining analyzers to Blood. Review changes in diagnostic locations and overload resolution before classifying a difference as a bug.
 
-After the LC011 correction for escaped configuration names, all four compilations reported the same 153 observations. This comparison uses line numbers, so it cannot distinguish two warnings of the same rule that trade places on one line.
+All five compilations produced 153 observations on EF Core 10 and 152 on EF Core 11. The driver fails if any rewrite changes the observations. This comparison uses line numbers, so it cannot distinguish two warnings of the same rule that trade places on one line.
+
+## LC057 and LC060 terminal checks
+
+`--terminals` generates 57 C# methods, analyzes them and runs the compiled methods against the selected EF Core version. [Blood](native/terminal.blood) predicts the outcome from the provider and the order of filters, defaults, guards and projections. The driver fails on an unexpected exception, a provider disagreement or a diagnostic mismatch.
+
+- 33 LINQ to Objects cases apply ToListAsync, CountAsync or MaxAsync after AsQueryable. The initial ten source shapes exposed 21 missed LC060 reports. SkipWhile adds three further probes.
+- 24 SQLite cases apply MinAsync, MaxAsync, AverageAsync or SumAsync to a table containing one row. A filter removes it. Checking before the filter missed three failures. Supplying a default after the filter gave three unnecessary warnings. The probes also check nullable projections, a guard after the filter and filtering again after DefaultIfEmpty.
 
 ## LC062 timeout experiment
 
-`--waits` compares the C# analyzer with [Blood's whole-millisecond model](native/wait.blood) for two TimeSpan spellings at six tick values. It also times 50 waits per duration on a pending task. On .NET 10.0.16 and 11.0.1, 50 waits at 9,999 ticks took under 0.1 ms total, while 50 at 10,000 ticks took over 50 ms. Timings are illustrative and never used as assertions.
-
-LC062 reported both `new TimeSpan(ticks)` and `TimeSpan.FromTicks(ticks)` at 1 and 9,999 ticks, where the model predicts polling. The existing `NonZeroTimeoutWait_Reports` test explicitly expects a warning at one tick. This experiment leaves that policy intact. The model covers only nonnegative tick values within the tested range.
+`--waits` compares two TimeSpan spellings at nine tick counts with [Blood's whole-millisecond model](native/wait.blood). Task.Wait truncates the timeout to whole milliseconds. The analyzer now treats 1 and 9,999 ticks as polls, while -10,000 ticks is the infinite sentinel. The driver checks all 18 decisions and times 50 waits per nonnegative duration on a pending task. It never executes negative waits. Timings are illustrative and never used as assertions.
 
 ## Reproduce on Linux x86-64
 
@@ -63,11 +68,15 @@ dotnet build -c Release --no-restore
   blood check && blood lint && blood test --release &&
   BLOOD_CPU=haswell blood build --release --emit cdylib -o ../bin/Release/net10.0/librowlimit.so
 )
-dotnet bin/Release/net10.0/BloodRowLimit.dll --queries
-dotnet bin/Release/net10.0/BloodRowLimit.dll --samples
-dotnet bin/Release/net10.0/BloodRowLimit.dll --waits
-DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/BloodRowLimit.dll
-dotnet test ../../tests/LinqContraband.Tests -c Release -f net10.0 --filter FullyQualifiedName~LC031_UnboundedQueryMaterialization
+cp bin/Release/net10.0/librowlimit.so bin/Release/net11.0/
+for framework in net10.0 net11.0; do
+  dll="bin/Release/$framework/BloodRowLimit.dll"
+  for check in --queries --terminals --samples --waits; do
+    dotnet "$dll" "$check" || exit 1
+  done
+  DOTNET_TieredCompilation=0 dotnet "$dll" || exit 1
+done
+dotnet test ../../tests/LinqContraband.Tests -c Release -f net11.0 --filter 'FullyQualifiedName~LC031_|FullyQualifiedName~LC057_|FullyQualifiedName~LC060_|FullyQualifiedName~LC062_'
 ```
 
 For a three-way benchmark, build the original analyzer in a separate checkout and supply its trusted assembly. The baseline is loaded in an isolated assembly load context. The reflected method names in the driver must track the production implementation.
@@ -97,7 +106,7 @@ The median of the three paired speedups was 1.76×. Managed allocations fell fro
 
 The host was a shared Linux x86-64 AMD EPYC 9V74 VM, SDK 10.0.405, runtime 10.0.16. The final three processes ran after the full suite. The first overlapped the end of a scanner test rerun. This machine lacked standalone Clang, so a local `BLOOD_CC` adapter used Zig 0.15.2's Clang for compilation and GCC for linking. Blood targeted Haswell. The compiler is pre-alpha.
 
-## Verification
+## Initial LC031 verification
 
 All 60 LC031 raw SQL fixtures, 100 generated arithmetic checks and eight targeted SQLite cases passed in C#. Blood passed eight native tests, type checking and lint. The .NET 10 suite passed 7,090 of 7,094 tests in the initial run. The remaining documentation test passed after correcting the release verification heading. The remaining three scanner tests passed with a separate temporary directory and shared compilation disabled. The sandbox had exposed a Git marker at the root of the default temporary directory.
 

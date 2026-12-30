@@ -31,6 +31,9 @@ internal static class SampleChecks
         var supported = types.SelectMany(t => ((DiagnosticAnalyzer)Activator.CreateInstance(t)!).SupportedDiagnostics).Select(d => d.Id).ToHashSet();
         var ids = RuleCatalog.All.Select(r => r.Id).ToHashSet();
         if (!supported.IsSupersetOf(ids)) throw new InvalidOperationException("Missing analyzer for a catalog rule");
+        // The SDK sample verifier checks EF1004. This driver loads only our analyzers.
+        if (typeof(Microsoft.EntityFrameworkCore.DbContext).Assembly.GetName().Version!.Major >= 11)
+            ids.Remove("LC051");
         var original = CSharpCompilation.Create("Samples", sources.Append(imports), refs,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
 
@@ -60,12 +63,14 @@ internal static class SampleChecks
         }
 
         var baseline = await Analyze("original");
-        foreach (var mode in new[] { "escaped members", "parenthesized calls", "parenthesized lambdas" })
+        int totalChanges = 0;
+        foreach (var mode in new[] { "escaped identifiers", "parenthesized receivers", "parenthesized calls", "parenthesized lambdas" })
         {
             var actual = await Analyze(mode);
             var changes = new int[baseline.Length + actual.Length];
             int n = Compare(baseline, (nuint)baseline.Length, actual, (nuint)actual.Length, changes, (nuint)changes.Length);
             if (Trap() != 0 || n < 0) throw new InvalidOperationException("Blood comparison failed");
+            totalChanges += n;
             Console.WriteLine($"{mode}: {n} changed observations");
             foreach (int index in changes.Take(n))
             {
@@ -73,19 +78,27 @@ internal static class SampleChecks
                 Console.WriteLine($"{(index < 0 ? "lost" : "added")} LC{key >> 48:000} {Path.GetFileName(files[(int)(key >> 32) & 65535])} line {(uint)key}");
             }
         }
+        if (totalChanges != 0) throw new InvalidOperationException("Sample diagnostics changed");
     }
 
     private sealed class Rewrite(string mode, SemanticModel model) : CSharpSyntaxRewriter
     {
+        public override SyntaxToken VisitToken(SyntaxToken token)
+        {
+            if (mode == "escaped identifiers" && token.IsKind(SyntaxKind.IdentifierToken) &&
+                token.Parent?.FirstAncestorOrSelf<AttributeSyntax>() == null &&
+                !token.IsMissing && SyntaxFacts.GetContextualKeywordKind(token.ValueText) == SyntaxKind.None)
+                return SyntaxFactory.Identifier(token.LeadingTrivia, SyntaxKind.IdentifierToken,
+                    "@" + token.ValueText, token.ValueText, token.TrailingTrivia);
+            return base.VisitToken(token);
+        }
+
         public override SyntaxNode VisitMemberAccessExpression(MemberAccessExpressionSyntax node)
         {
             var result = (MemberAccessExpressionSyntax)base.VisitMemberAccessExpression(node)!;
-            if (mode == "escaped members")
-            {
-                var id = result.Name.Identifier;
-                return result.ReplaceToken(id, SyntaxFactory.Identifier(id.LeadingTrivia, SyntaxKind.IdentifierToken,
-                    "@" + id.ValueText, id.ValueText, id.TrailingTrivia));
-            }
+            if (mode == "parenthesized receivers" && result.Expression is IdentifierNameSyntax id &&
+                model.GetSymbolInfo(node.Expression).Symbol is ILocalSymbol or IParameterSymbol)
+                return result.WithExpression(SyntaxFactory.ParenthesizedExpression(id.WithoutTrivia()).WithTriviaFrom(id));
             if (mode == "parenthesized calls" && result.Expression is InvocationExpressionSyntax call &&
                 !node.Ancestors().OfType<ConditionalAccessExpressionSyntax>().Any())
                 return result.WithExpression(SyntaxFactory.ParenthesizedExpression(call.WithoutTrivia()).WithTriviaFrom(call));

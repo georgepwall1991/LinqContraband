@@ -10,8 +10,14 @@ test "SQLite accepts expressions that evaluate to a negative (unlimited) count" 
     assert !bounded("SELECT * FROM Users LIMIT 5, 0 /* count */ - 1")
     assert bounded("SELECT * FROM Users LIMIT 5, (10)")
     assert bounded("SELECT * FROM Users LIMIT (10) OFFSET 3")
-    // An expression can also be positive. We deliberately don't evaluate it.
-    assert !bounded("SELECT * FROM Users LIMIT 2+3")
+    assert bounded("SELECT * FROM Users LIMIT 2+3")
+    assert bounded("SELECT * FROM Users LIMIT 5, 8 /* count */ - 3")
+    assert !bounded("SELECT * FROM Users LIMIT 9223372036854775807+1")
+    assert bounded("SELECT * FROM Users LIMIT 9223372036854775806+1")
+    assert !bounded("SELECT * FROM Users LIMIT @p1+3")
+    assert !bounded("SELECT * FROM Users LIMIT 5-3-4")
+    assert !bounded("SELECT TOP 100.0 PERCENT * FROM Users")
+    assert bounded("SELECT * FROM Users LIMIT (10) FOR UPDATE")
 }
 
 test "malformed input cannot prove a bound" {
@@ -37,7 +43,7 @@ test "recognize only outer clauses, ignoring quoted or commented text" {
 
 @derive(Copy, Eq)
 priv enum Token {
-    End, Bad, Other, Count, Open, Close, Comma, Semi,
+    End, Bad, Other, Count, Number, Plus, Minus, For, Dot, Open, Close, Comma, Semi,
     Limit, Offset, Top, Percent, With, Ties, Fetch, Direction, Rows, SetOp, Exec
 }
 
@@ -53,6 +59,7 @@ priv fn keyword(s: [u8]) -> Token {
         'T' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "TIES") => .Ties,
         'P' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "PERCENT") => .Percent,
         'W' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "WITH") => .With,
+        'F' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "FOR") => .For,
         'F' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "FETCH") => .Fetch,
         'F' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "FIRST") => .Direction,
         'N' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "NEXT") => .Direction,
@@ -131,7 +138,7 @@ priv fn lex(s: [u8], mut i: u64) -> Token {
         }
         if std.text.is_ascii_digit(c) {
             while i < n && std.text.is_ascii_digit(s[i]) { i += 1 }
-            return .Count
+            return .Number
         }
         if word(c) {
             while i < n && word(s[i]) { i += 1 }
@@ -142,6 +149,9 @@ priv fn lex(s: [u8], mut i: u64) -> Token {
             ')' => .Close,
             ',' => .Comma,
             ';' => .Semi,
+            '+' => .Plus,
+            '-' => .Minus,
+            '.' => .Dot,
             _ => .Other,
         }
     }
@@ -164,11 +174,29 @@ priv fn outer(s: [u8], mut i: u64) -> Token {
             depth -= 1
         } else {
             if inner == .Open { depth += 1 }
-            simple = first && inner == .Count
+            simple = first && is_count(inner)
         }
         first = false
     }
     if simple { .Count } else { .Other }
+}
+
+priv fn is_count(t: Token) -> bool {
+    t == .Count || t == .Number
+}
+
+// Parse the just-consumed integer. The sentinel is outside signed SQL counts.
+priv fn integer(s: [u8], end: u64) -> u64 {
+    let start = end
+    while start > 0 && std.text.is_ascii_digit(s[start - 1]) { start -= 1 }
+    let value: u64 = 0
+    while start < end {
+        let digit = (s[start] - '0').to_u64()
+        if value > (9223372036854775807 - digit) / 10 { return 9223372036854775808 }
+        value = value * 10 + digit
+        start += 1
+    }
+    value
 }
 
 priv fn bounded(sql: [u8]) -> bool {
@@ -182,15 +210,28 @@ priv fn bounded(sql: [u8]) -> bool {
         // the statement for set operators, unbalanced text and WITH TIES.
         let j = i
         if t == .Limit {
-            if outer(sql, mut j) != .Count { return false }
+            let count = outer(sql, mut j)
+            if !is_count(count) { return false }
+            let end = j
             let tail = outer(sql, mut j)
             if tail == .Comma {
-                if outer(sql, mut j) != .Count { return false }
+                count = outer(sql, mut j)
+                if !is_count(count) { return false }
+                end = j
+                tail = outer(sql, mut j)
+            }
+            if count == .Number && (tail == .Plus || tail == .Minus) {
+                if outer(sql, mut j) != .Number { return false }
+                let a = integer(sql, end)
+                let b = integer(sql, j)
+                if a > 9223372036854775807 || b > 9223372036854775807 { return false }
+                if tail == .Plus && a > 9223372036854775807 - b { return false }
+                if tail == .Minus && a < b { return false }
                 tail = outer(sql, mut j)
             }
             if tail == .End { return true }
             if tail == .Semi { return outer(sql, mut j) == .End }
-            if tail != .Offset { return false }
+            if tail != .Offset && tail != .For { return false }
             i = j
             found = true
         } else if t == .Top || t == .Fetch {
@@ -198,13 +239,13 @@ priv fn bounded(sql: [u8]) -> bool {
             if t == .Fetch {
                 if part != .Direction { continue }
                 part = outer(sql, mut j)
-                if part == .Count { part = outer(sql, mut j) }
+                if is_count(part) { part = outer(sql, mut j) }
                 if part != .Rows { continue }
-            } else if part != .Count {
+            } else if !is_count(part) {
                 continue
             }
             let tail = outer(sql, mut j)
-            if tail == .Percent || (tail == .With && outer(sql, mut j) == .Ties) { return false }
+            if tail == .Dot || tail == .Percent || (tail == .With && outer(sql, mut j) == .Ties) { return false }
             found = true
         }
     }

@@ -11,6 +11,12 @@ using Microsoft.CodeAnalysis.Operations;
 using Microsoft.Data.Sqlite;
 using Rule = LinqContraband.Analyzers.LC031_UnboundedQueryMaterialization.UnboundedQueryMaterializationAnalyzer;
 
+if (args is ["--terminals"])
+{
+    await TerminalChecks.Run();
+    return;
+}
+
 if (args is ["--waits"])
 {
     await WaitChecks.Run();
@@ -30,7 +36,7 @@ if (args is ["--queries"])
 }
 
 if (args.Length > 0 && args is not ["--baseline", _])
-    throw new ArgumentException("Usage: BloodRowLimit [--baseline path/to/LinqContraband.dll | --queries | --samples | --waits]");
+    throw new ArgumentException("Usage: BloodRowLimit [--baseline path/to/LinqContraband.dll | --queries | --samples | --waits | --terminals]");
 
 // Bind once outside the timed loop. The old build is optional and isolated
 // from the installed analyzer despite sharing the same assembly identity.
@@ -74,7 +80,7 @@ foreach (var unexpected in diagnostics.Where(d => d.Id != "LC031"))
     throw new InvalidOperationException(unexpected.ToString());
 
 var corpus = new List<string>();
-int oldMistakes = 0, candidateMistakes = 0;
+int oldMistakes = 0;
 var declarations = tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().ToArray();
 for (int i = 0; i < inputs.Length; i++)
 {
@@ -101,21 +107,20 @@ for (int i = 0; i < inputs.Length; i++)
             if (constant) corpus.Add(sql);
         }
         else if (candidate != bounded)
-            Console.WriteLine($"Blood differs on added fixture: {sql}");
+            throw new InvalidOperationException($"Blood differs on added fixture: {sql}");
     }
     else
     {
         var probe = probes[i - fixtures.Count];
         bool expected = probe.Bounded;
-        if (candidate != probe.Recognized) throw new InvalidOperationException($"Unexpected Blood decision on {sql}");
-        if (candidate != expected) candidateMistakes++;
+        if (candidate != expected) throw new InvalidOperationException($"Unexpected Blood decision on {sql}");
         if (bounded != expected) throw new InvalidOperationException($"C# disagrees with SQLite on {sql}");
         if (original != null && original(sql) != expected) oldMistakes++;
         Console.WriteLine($"{sql,-50} LC031 reported={reported,-5} Blood bounded={candidate}");
     }
 }
 Console.WriteLine($"Fixtures passed: {fixtures.Count} ({corpus.Count} original constant queries timed)");
-Console.WriteLine($"SQLite disagreements: C# 0/{probes.Count}, Blood {candidateMistakes}/{probes.Count}");
+Console.WriteLine($"SQLite disagreements: C# 0/{probes.Count}, Blood 0/{probes.Count}");
 if (original != null) Console.WriteLine($"Original SQLite disagreements: {oldMistakes}/{probes.Count}");
 Benchmark(corpus.ToArray(), current, original, Blood);
 
@@ -145,7 +150,7 @@ static List<(string Body, bool Bounded, bool Original)> ReadFixtures()
     return fixtures;
 }
 
-static List<(string Sql, bool Bounded, bool Recognized)> CheckSqlite(Func<string, bool> current)
+static List<(string Sql, bool Bounded)> CheckSqlite(Func<string, bool> current)
 {
     // Expected cardinality is explicit for each expression, including the
     // offset in SQLite's comma form. Verify against both sizes before scoring.
@@ -153,7 +158,6 @@ static List<(string Sql, bool Bounded, bool Recognized)> CheckSqlite(Func<string
     [
         ("0-1", null, 0), ("5, 0 /* count */ - 1", null, 5), ("(10)", 10, 0),
         ("5, (2)", 2, 5), ("10", 10, 0), ("10 OFFSET 3", 10, 3), ("-1", null, 0),
-        // Report the cost of declining to evaluate arithmetic, even when positive.
         ("2+3", 5, 0)
     ];
     using var db = new SqliteConnection("Data Source=:memory:");
@@ -191,12 +195,14 @@ static List<(string Sql, bool Bounded, bool Recognized)> CheckSqlite(Func<string
         {
             command.CommandText = $"SELECT COUNT(*) FROM ({sql})";
             long rows = (long)command.ExecuteScalar()!;
-            if (!firstSize.TryAdd(sql, rows) && current(sql) != (firstSize[sql] == rows))
-                throw new InvalidOperationException($"C# arithmetic mismatch for {sql}");
+            if (firstSize.TryAdd(sql, rows)) continue;
+            bool bounded = firstSize[sql] == rows;
+            if (current(sql) != bounded || Blood(sql) != bounded)
+                throw new InvalidOperationException($"Arithmetic mismatch for {sql}");
         }
     }
     Console.WriteLine($"SQLite arithmetic checks passed: {expressions.Length}");
-    return cases.Select(c => ($"SELECT * FROM Users LIMIT {c.Limit}", c.Cap.HasValue, c.Cap.HasValue && c.Limit != "2+3")).ToList();
+    return cases.Select(c => ($"SELECT * FROM Users LIMIT {c.Limit}", c.Cap.HasValue)).ToList();
 }
 
 static void Benchmark(string[] corpus, Func<string, bool> current, Func<string, bool>? original, Func<string, bool>? native)

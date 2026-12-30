@@ -14,7 +14,7 @@ internal static class WaitChecks
 
     public static async Task Run()
     {
-        int[] ticks = [0, 1, 9999, 10000, 10001, 20000];
+        int[] ticks = [-10000, -9999, -1, 0, 1, 9999, 10000, 10001, 20000];
         var cases = ticks.SelectMany(t => new[] { (t, $"new TimeSpan({t})"), (t, $"TimeSpan.FromTicks({t})") }).ToArray();
         var trees = cases.Select(c => CSharpSyntaxTree.ParseText($$"""
             using System;
@@ -34,6 +34,7 @@ internal static class WaitChecks
 
         // Time a permanently pending task, without a database or scheduling a worker.
         // Timings are observations only. CI should never assert on wall-clock time.
+        int differences = 0;
         var pending = new TaskCompletionSource<bool>().Task;
         pending.Wait(TimeSpan.Zero);
         foreach (int t in ticks)
@@ -42,16 +43,22 @@ internal static class WaitChecks
             if (LastTrap() != 0 || expected < 0) throw new InvalidOperationException("Invalid Blood result");
             var duration = TimeSpan.FromTicks(t);
             var start = Stopwatch.GetTimestamp();
-            for (int i = 0; i < 50; ++i) pending.Wait(duration);
+            if (t >= 0)
+                for (int i = 0; i < 50; ++i) pending.Wait(duration);
             var elapsed = Stopwatch.GetElapsedTime(start);
-            Console.WriteLine($"{t} ticks: 50 waits took {elapsed.TotalMilliseconds:F3} ms");
+            if (t >= 0) Console.WriteLine($"{t} ticks: 50 waits took {elapsed.TotalMilliseconds:F3} ms");
             for (int i = 0; i < cases.Length; ++i)
             {
                 if (cases[i].t != t) continue;
                 var reported = findings.Any(d => d.Location.SourceTree == trees[i]);
                 if (reported != (expected == 1))
+                {
+                    differences++;
                     Console.WriteLine($"Review {cases[i].Item2}: LC062={reported}, Blood blocking={expected == 1}");
+                }
             }
         }
+        if (differences != 0) throw new InvalidOperationException($"{differences} wait mismatches");
+        Console.WriteLine($"LC062 matched all {cases.Length} waits");
     }
 }
