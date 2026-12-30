@@ -103,7 +103,7 @@ LC007 stays quiet on a helper call when:
 - the interface, or the receiver's class, is not declared in the project being analyzed (`IComparer<T>`, a contract from another project), has no implementation here, or has more than eight;
 - the helper exists only as metadata, or its source belongs to another project (the scanner follows those, see "Helpers in another project" below);
 - the query sits in a lambda or local function the helper only declares, such as a cache factory `_cache.GetOrCreateAsync(key, _ => db.Customers.FirstAsync(...))`;
-- the helper is memoized: it calls a cache API (`TryGetValue`, `ContainsKey`, `GetOrAdd`, `GetOrCreate`, any `*Cache*` type), assigns with `??=` or reads with `??` a field or property, or returns early from an `if` that reads a field or property of its own type before the query;
+- the helper is memoized: it calls a cache API (`TryGetValue`, `ContainsKey`, `GetOrAdd`, `GetOrCreate`, `GetOrCreateAsync`, `TryGet`, any `*Cache*` type), assigns with `??=` or reads with `??` a field or property, or returns early from an `if` that reads a field or property of its own type before the query;
 - the helper's query is inside a loop of its own (reported there once, or exempt there as a batch loop);
 - the helper only builds and returns an `IQueryable`: calling it runs nothing. Executing its result in the loop is reported as a direct execution, see "Queries a helper returns" below;
 - the query source is a parameter (`IQueryable<T>`, `DbSet<T>` or a `List<T>`), which LC007 cannot prove is EF-backed.
