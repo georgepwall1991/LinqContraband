@@ -21,6 +21,12 @@ if (args is ["--samples" or "--mixed" or "--workloads", var size, var randomSeed
     return;
 }
 
+if (args is ["--compare", var baselinePath, var repetitions])
+{
+    await CatalogAudit.Compare(baselinePath, int.Parse(repetitions));
+    return;
+}
+
 if (args is ["--controls"])
 {
     await SafeControls.Run();

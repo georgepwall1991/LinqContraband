@@ -8,7 +8,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 
-internal static class CatalogAudit
+internal static partial class CatalogAudit
 {
     // Apply each action to the original project independently. Mixing edits would
     // make diagnostic deltas depend on rule order and hide broken alternatives.
@@ -16,25 +16,8 @@ internal static class CatalogAudit
     {
         foreach (var id in selected) _ = RuleCatalog.GetById(id);
         var types = typeof(RuleCatalog).Assembly.GetTypes();
-        var root = Path.GetFullPath("../../samples/LinqContraband.Sample");
         using var workspace = new AdhocWorkspace();
-        var samples = workspace.AddProject("Catalog", LanguageNames.CSharp)
-            .WithCompilationOptions(new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true))
-            .AddMetadataReferences(((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
-                .Split(Path.PathSeparator).Select(path => MetadataReference.CreateFromFile(path)));
-        samples = samples.AddDocument("Imports.cs", """
-            global using System;
-            global using System.Collections.Generic;
-            global using System.IO;
-            global using System.Linq;
-            global using System.Net.Http;
-            global using System.Threading;
-            global using System.Threading.Tasks;
-            """).Project;
-        foreach (var path in new[] { "Data", "Samples" }.SelectMany(dir =>
-                     Directory.GetFiles(Path.Combine(root, dir), "*.cs", SearchOption.AllDirectories)).Order(StringComparer.Ordinal))
-            samples = samples.AddDocument(Path.GetFileName(path), SourceText.From(File.ReadAllText(path)), filePath: path).Project;
-
+        var samples = CreateSamples(workspace);
         var baseCompilation = (await samples.GetCompilationAsync())!;
         CheckCompilation(baseCompilation);
         var failures = 0;
@@ -113,6 +96,29 @@ internal static class CatalogAudit
                 $"{rule.Id}\t{baseline.Length}\t{durations.Order().ElementAt(1):F3}\t{allocations.Order().ElementAt(1)}\t{(fixer == null ? "-" : offered.ToString())}\t{verified}"));
         }
         if (failures != 0) throw new InvalidOperationException($"{failures} actions failed verification");
+    }
+
+    private static Project CreateSamples(AdhocWorkspace workspace)
+    {
+        var root = Path.GetFullPath("../../samples/LinqContraband.Sample");
+        var samples = workspace.AddProject("Catalog", LanguageNames.CSharp)
+            .WithCompilationOptions(new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true))
+            .AddMetadataReferences(((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+                .Split(Path.PathSeparator).Select(path => MetadataReference.CreateFromFile(path)));
+        samples = samples.AddDocument("Imports.cs", """
+            global using System;
+            global using System.Collections.Generic;
+            global using System.IO;
+            global using System.Linq;
+            global using System.Net.Http;
+            global using System.Threading;
+            global using System.Threading.Tasks;
+            """).Project;
+        foreach (var path in new[] { "Data", "Samples" }.SelectMany(dir =>
+                     Directory.GetFiles(Path.Combine(root, dir), "*.cs", SearchOption.AllDirectories)).Order(StringComparer.Ordinal))
+            samples = samples.AddDocument(Path.GetFileName(path), SourceText.From(File.ReadAllText(path)), filePath: path).Project;
+
+        return samples;
     }
 
     private static IEnumerable<(string, int, int)> Locations(ImmutableArray<Diagnostic> diagnostics)

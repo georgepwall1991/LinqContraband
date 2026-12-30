@@ -38,6 +38,19 @@ Explore runs only the sample transformations and loop workloads after setup. Rev
 
 Generated syntax checks test consistency. Only the loop generator creates new runtime workloads. Extending provider coverage to new rules requires an independent expected behavior and a control. A mismatch needs review before changing a rule or accepting new expectations. The runner leaves production source and expectations unchanged. Timings include Roslyn and depend on machine load. Code action checks cannot prove semantic equivalence for every application.
 
+## Compare two C# analyzer builds
+
+Keep a Release copy of the previous `LinqContraband.dll` outside the output directory. Build the new driver and run the comparison on an idle machine. Use a trusted local baseline because Roslyn runs its analyzers in the benchmark process.
+
+```sh
+dotnet build tools/BloodRowLimit -c Release
+python3 -B tools/BloodRowLimit/compare.py /absolute/path/to/previous/LinqContraband.dll artifacts/paired --pairs 6
+```
+
+The driver loads both versions into separate assembly contexts with the same Roslyn dependencies. On each EF target it times all rules together, then each rule alone, using the same compiled sample project. Analysis runs serially with tiered JIT disabled and two logical processors visible. It discards one warmup per version and alternates order. A mismatch in reported IDs, locations, severity, messages or properties fails the run. A deliberate behavior change on a sample needs independent review. The EF 11 LC051 measurement covers deferral to EF1004.
+
+The target CSVs contain raw measurements. In `comparison.csv`, negative changes mean lower medians. `ElapsedMs` includes the Roslyn driver. `AnalyzerMs` sums Roslyn's analyzer execution telemetry. `Bytes` measures managed allocations for the full analysis including Roslyn, across all threads. `DescriptorBytesPer1000` is a separate same-thread measurement of 1,000 reads of the supported diagnostic list per analyzer. Use the `All` row for combined costs because isolated runs repeat Roslyn setup. Small timing differences can reflect scheduling, GC or JIT effects. This comparison does not invoke Blood, apply fixes or execute SQL.
+
 ## LC031 row limits
 
 The old scanner at `64ce439` built a list of uppercase strings. It accepted the start of a count without checking what followed. The new C# scanner reads tokens directly from the original string and checks the complete count. It also handles a single addition or subtraction of integer literals when the result is nonnegative and fits in a signed 64-bit integer.
