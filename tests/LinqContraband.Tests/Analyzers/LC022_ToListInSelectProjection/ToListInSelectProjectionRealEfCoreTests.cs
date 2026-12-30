@@ -44,7 +44,7 @@ public class Program
         var compilation = CSharpCompilation.Create(
             "RealEfCoreLc022",
             new[] { CSharpSyntaxTree.ParseText(Source) },
-            GetMetadataReferences(),
+            TestCompilationReferences.WithEfCore,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
         Assert.Empty(compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
 
@@ -56,15 +56,5 @@ public class Program
         Assert.Equal("LC022", diagnostic.Id);
         Assert.Contains("ToDictionary", diagnostic.GetMessage());
         Assert.Contains("cannot be translated", diagnostic.GetMessage());
-    }
-
-    private static IEnumerable<MetadataReference> GetMetadataReferences()
-    {
-        foreach (var path in ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator))
-            yield return MetadataReference.CreateFromFile(path);
-
-        // Copied by the test project's CopyEfCoreTestReferences target.
-        foreach (var path in Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "efcore"), "*.dll"))
-            yield return MetadataReference.CreateFromFile(path);
     }
 }

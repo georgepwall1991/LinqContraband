@@ -58,7 +58,7 @@ internal static class CrossProjectScan
     public static async Task<IReadOnlyList<CrossProjectFact>> ExportAsync(bool exportFacts, params ScanProject[] projects)
     {
         var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest);
-        var references = FrameworkReferences().ToList();
+        var references = TestCompilationReferences.WithEfCore.ToList();
         var facts = new List<CrossProjectFact>();
 
         foreach (var project in projects)
@@ -119,26 +119,6 @@ internal static class CrossProjectScan
         using (var stream = File.Create(path))
             Assert.True(compilation.Emit(stream).Success);
         return MetadataReference.CreateFromFile(path);
-    }
-
-    /// <summary>
-    /// The framework and EF Core, without the test host's own assemblies: a reference to xUnit is what marks a
-    /// project as a test project.
-    /// </summary>
-    private static IEnumerable<MetadataReference> FrameworkReferences()
-    {
-        foreach (var path in ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator))
-        {
-            var name = Path.GetFileName(path);
-            if (name.StartsWith("System.", StringComparison.Ordinal) || name is "mscorlib.dll" or "netstandard.dll")
-            {
-                yield return MetadataReference.CreateFromFile(path);
-            }
-        }
-
-        // Copied by the test project's CopyEfCoreTestReferences target.
-        foreach (var path in Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "efcore"), "*.dll"))
-            yield return MetadataReference.CreateFromFile(path);
     }
 
     private sealed class ScanBuildOptions(bool exportFacts) : AnalyzerConfigOptionsProvider

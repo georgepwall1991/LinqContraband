@@ -119,7 +119,7 @@ public class Program
         var project = workspace.AddProject("RealEfCore", LanguageNames.CSharp)
             .WithCompilationOptions(new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
             .WithParseOptions(new CSharpParseOptions(LanguageVersion.Latest))
-            .WithMetadataReferences(GetMetadataReferences());
+            .WithMetadataReferences(TestCompilationReferences.WithEfCore);
         return project.AddDocument("Test.cs", source);
     }
 
@@ -141,15 +141,5 @@ public class Program
     {
         var compilation = await document.Project.GetCompilationAsync();
         return compilation!.GetDiagnostics().Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
-    }
-
-    private static IEnumerable<MetadataReference> GetMetadataReferences()
-    {
-        foreach (var path in ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator))
-            yield return MetadataReference.CreateFromFile(path);
-
-        // Copied by the test project's CopyEfCoreTestReferences target.
-        foreach (var path in Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "efcore"), "*.dll"))
-            yield return MetadataReference.CreateFromFile(path);
     }
 }

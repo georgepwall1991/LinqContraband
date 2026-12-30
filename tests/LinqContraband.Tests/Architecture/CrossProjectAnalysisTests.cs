@@ -479,7 +479,7 @@ public class CrossProjectAnalysisTests
 
     private static (Compilation Library, Compilation App) CreateCompilations()
     {
-        var references = GetMetadataReferences().ToList();
+        var references = TestCompilationReferences.WithEfCore.ToList();
         var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest);
         var options = new CSharpCompilationOptions(
             OutputKind.DynamicallyLinkedLibrary,
@@ -500,19 +500,5 @@ public class CrossProjectAnalysisTests
             options);
 
         return (library, app);
-    }
-
-    private static IEnumerable<MetadataReference> GetMetadataReferences()
-    {
-        var trustedPlatformAssemblies =
-            ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))!
-            .Split(Path.PathSeparator);
-
-        foreach (var path in trustedPlatformAssemblies)
-            yield return MetadataReference.CreateFromFile(path);
-
-        // Copied by the test project's CopyEfCoreTestReferences target.
-        foreach (var path in Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "efcore"), "*.dll"))
-            yield return MetadataReference.CreateFromFile(path);
     }
 }
