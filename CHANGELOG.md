@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- LC045 no longer offers a caller edit for a query in another document. It requires unconditional proxy setup before suppressing a missing include.
+- LC007 checks constructor assignments before using readonly delegate initializers. The scanner follows saves through projects with partial query summaries.
+
 - LC007 and LC010 follow more repository calls and callbacks, and the scanner follows deferred EF query factories across project boundaries.
 - LC044 recognizes explicit property updates after attachment. LC053 distinguishes independent context models. LC054 now explains when an existing transaction causes a migration warning or failure.
 
