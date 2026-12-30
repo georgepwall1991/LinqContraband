@@ -187,6 +187,8 @@ public sealed partial class AsNoTrackingThenModifyAnalyzer
                 continue;
             }
 
+            if (IsExplicitlyMarkedModified(entry, local, saveContext, save))
+                continue;
             if (HasEarlierSaveChangesOnSameContext(scan, saveContext, effectiveOperation, save))
                 continue;
             if (HasDominatingPriorReattach(
@@ -271,6 +273,8 @@ public sealed partial class AsNoTrackingThenModifyAnalyzer
                 continue;
             }
 
+            if (IsExplicitlyMarkedModified(entry, local, saveContext, save))
+                continue;
             if (HasEarlierSaveChangesOnSameContext(scan, saveContext, effectiveOperation, save))
                 continue;
             if (HasReattachInRange(

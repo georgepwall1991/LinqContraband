@@ -4,6 +4,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
 using LinqContraband.Catalog;
+using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -174,22 +175,16 @@ public sealed class OverwrittenQueryFilterAnalyzer : DiagnosticAnalyzer
             if (unnamed.Count == 0)
                 continue;
 
-            if (calls.Any(call => call.Named))
-            {
-                foreach (var call in unnamed)
-                {
-                    if (calls.Any(other => other.Named && !call.SameOwner(other)) &&
-                        !calls.Any(other => other.Named && call.SameOwner(other)))
-                    {
-                        context.ReportDiagnostic(Diagnostic.Create(CrossMemberRule, call.Location, entityName, MixedMessage));
-                    }
-                }
-
-                continue;
-            }
-
+            var named = calls.Where(call => call.Named).ToList();
             foreach (var call in unnamed)
             {
+                if (named.Any(other => CanShareModel(call, other)))
+                {
+                    if (!named.Any(call.SameOwner))
+                        context.ReportDiagnostic(Diagnostic.Create(CrossMemberRule, call.Location, entityName, MixedMessage));
+                    continue;
+                }
+
                 var others = NonExclusiveOthers(call, unnamed);
                 if (!others.Any(other => !call.SameOwner(other)))
                     continue;
@@ -204,10 +199,33 @@ public sealed class OverwrittenQueryFilterAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    // Direct model-building overrides on unrelated contexts build separate models,
+    // even when the same CLR entity is mapped in both. Configuration classes may
+    // be applied to either model, and derived contexts can call the base override.
+    private static bool CanShareModel(FilterCall first, FilterCall second)
+    {
+        if (first.SameOwner(second) ||
+            first.Owner is not IMethodSymbol { Name: "OnModelCreating", IsOverride: true } left ||
+            second.Owner is not IMethodSymbol { Name: "OnModelCreating", IsOverride: true } right ||
+            !left.ContainingType.IsDbContext() || !right.ContainingType.IsDbContext())
+            return true;
+
+        return InHierarchy(left.ContainingType, right.ContainingType) ||
+               InHierarchy(right.ContainingType, left.ContainingType);
+    }
+
+    private static bool InHierarchy(INamedTypeSymbol type, INamedTypeSymbol ancestor)
+    {
+        for (var current = type; current != null; current = current.BaseType)
+            if (SymbolEqualityComparer.Default.Equals(current.OriginalDefinition, ancestor.OriginalDefinition))
+                return true;
+        return false;
+    }
+
     private static List<FilterCall> NonExclusiveOthers(FilterCall call, List<FilterCall> unnamed)
     {
         return unnamed
-            .Where(other => other != call && !AreMutuallyExclusive(call.Syntax, other.Syntax))
+            .Where(other => other != call && CanShareModel(call, other) && !AreMutuallyExclusive(call.Syntax, other.Syntax))
             .OrderBy(other => other.Location.SourceTree?.FilePath, System.StringComparer.Ordinal)
             .ThenBy(other => other.Location.SourceSpan.Start)
             .ToList();

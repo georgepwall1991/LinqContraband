@@ -20,6 +20,12 @@ namespace Microsoft.EntityFrameworkCore
     public class EntityEntry
     {
         public EntityState State { get; set; }
+        public PropertyEntry Property(string name) => null;
+    }
+
+    public class PropertyEntry
+    {
+        public bool IsModified { get; set; }
     }
 
     public class ChangeTracker
@@ -67,6 +73,34 @@ namespace Microsoft.EntityFrameworkCore
     private const string Preamble = @"using Microsoft.EntityFrameworkCore;
 using System.Linq;
 using System.Threading.Tasks;";
+
+    [Fact]
+    public async Task PropertyFlag_AfterAttach_PersistsOnlyTheMarkedProperty()
+    {
+        await VerifyCS.VerifyAnalyzerAsync(Preamble + EfCoreMock + @"
+class User { public string Name { get; set; } public string Email { get; set; } }
+class Context : DbContext { public DbSet<User> Users { get; set; } }
+class C
+{
+    void Persist(Context db)
+    {
+        var user = db.Users.AsNoTracking().First();
+        user.Name = ""updated"";
+        db.Attach(user);
+        db.Entry(user).Property(nameof(User.Name)).IsModified = true;
+        db.SaveChanges();
+    }
+
+    void WrongProperty(Context db)
+    {
+        var user = db.Users.AsNoTracking().First();
+        {|LC044:user.Name|} = ""updated"";
+        db.Attach(user);
+        db.Entry(user).Property(nameof(User.Email)).IsModified = true;
+        db.SaveChanges();
+    }
+}");
+    }
 
     [Fact]
     public async Task AsNoTracking_ThenMutateProperty_ThenSaveChanges_Triggers()
