@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- LC007 and LC010 follow constant Skip and SkipLast counts, TakeLast bounds and DefaultIfEmpty when deciding whether a loop can repeat.
+
 - LC007 and LC010 recognize foreach and per-element callback inputs capped at one element, including LINQ filters and projections after Take(1).
 - LC045 follows the final tracking switch on preloads and reads, including the QueryTrackingBehavior overload of AsTracking.
 - LC046 detects concurrent calls through a nonvirtual DbSet property that returns `Set<T>()` on the same context.

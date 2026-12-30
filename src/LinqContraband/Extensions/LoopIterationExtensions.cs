@@ -290,10 +290,11 @@ public static partial class AnalysisExtensions
         return node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax;
     }
 
-    // Walk backwards. After one addition the input must be provably empty.
+    // Walk backwards with the largest input that still yields at most one item.
+    // Skip relaxes the bound, Append tightens it. Several int counts can accumulate.
     private static bool IsSingleItemLinqSequence(IOperation sequence)
     {
-        int remaining = 1;
+        long remaining = 1;
         while (sequence is IInvocationOperation call)
         {
             var method = call.TargetMethod.ReducedFrom ?? call.TargetMethod;
@@ -312,18 +313,13 @@ public static partial class AnalysisExtensions
                     return false;
                 remaining--;
             }
-            else if (method.Name is "Take" or "Range" or "Repeat")
+            else if (method.Name == "DefaultIfEmpty")
             {
-                foreach (var argument in call.Arguments)
-                {
-                    if (argument.Parameter?.Name == "count" &&
-                        argument.Value.ConstantValue is { HasValue: true, Value: int count } && count <= remaining)
-                        return true;
-                }
-                if (method.Name != "Take")
+                if (remaining == 0)
                     return false;
             }
-            else if (method.Name is not ("Where" or "Select" or "Skip" or "Distinct" or "OrderBy" or
+            else if (method.Name is not ("Where" or "Select" or "Skip" or "SkipLast" or
+                "Take" or "TakeLast" or "Repeat" or "Range" or "Distinct" or "OrderBy" or
                 "OrderByDescending" or "ThenBy" or "ThenByDescending" or "Reverse" or "AsQueryable" or
                 "AsEnumerable" or "ToList" or "ToArray"))
                 return false;
@@ -333,11 +329,20 @@ public static partial class AnalysisExtensions
             foreach (var argument in call.Arguments)
             {
                 if (argument.Parameter?.Ordinal == 0)
-                {
                     source = argument.Value.UnwrapConversions();
-                    break;
+                else if (argument.Parameter?.Name == "count" &&
+                         argument.Value.ConstantValue is { HasValue: true, Value: int count })
+                {
+                    if (method.Name is "Skip" or "SkipLast")
+                    {
+                        if (count > 0) remaining += count;
+                    }
+                    else if (count <= remaining)
+                        return true;
                 }
             }
+            if (method.Name is "Range" or "Repeat")
+                return false;
             if (source == null)
                 return false;
             sequence = source;
