@@ -151,7 +151,7 @@ public sealed partial class BlockingEfAsyncCallAnalyzer : DiagnosticAnalyzer
 
     private static bool IsTimeSpan(ITypeSymbol type)
     {
-        return type is { Name: "TimeSpan" } && type.ContainingNamespace?.ToDisplayString() == "System";
+        return type is { Name: "TimeSpan" } && type.ContainingNamespace.IsSystemRoot();
     }
 
     private static void Report(OperationAnalysisContext context, IOperation site, IOperation taskExpression, string blockingText)
@@ -379,18 +379,18 @@ public sealed partial class BlockingEfAsyncCallAnalyzer : DiagnosticAnalyzer
     private static bool IsTask(INamedTypeSymbol? type)
     {
         return type is { Name: "Task" } &&
-               type.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
+               type.ContainingNamespace.IsSystemTasks();
     }
 
     private static bool IsGenericTaskLike(INamedTypeSymbol? type)
     {
         return type is { Name: "Task" or "ValueTask", Arity: 1 } &&
-               type.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
+               type.ContainingNamespace.IsSystemTasks();
     }
 
     internal static bool IsTaskLike(ITypeSymbol? type)
     {
         return type is INamedTypeSymbol { Name: "Task" or "ValueTask" } named &&
-               named.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
+               named.ContainingNamespace.IsSystemTasks();
     }
 }

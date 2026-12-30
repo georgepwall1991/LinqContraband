@@ -159,7 +159,7 @@ public sealed class NonDeterministicModelDataAnalyzer : DiagnosticAnalyzer
     private static bool IsSystemType(INamedTypeSymbol? type, params string[] names)
     {
         return type != null &&
-               type.ContainingNamespace?.ToString() == "System" &&
+               type.ContainingNamespace.IsSystemRoot() &&
                Array.IndexOf(names, type.Name) >= 0;
     }
 

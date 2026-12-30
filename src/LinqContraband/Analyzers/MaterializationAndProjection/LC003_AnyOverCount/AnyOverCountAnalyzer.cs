@@ -79,11 +79,11 @@ public sealed partial class AnyOverCountAnalyzer : DiagnosticAnalyzer
 
             var isSyncCount = (method.Name == "Count" || method.Name == "LongCount") &&
                               method.ContainingType.Name == "Queryable" &&
-                              method.ContainingNamespace?.ToString() == "System.Linq";
+                              method.ContainingNamespace.IsSystemLinq();
 
             var isAsyncCount = (method.Name == "CountAsync" || method.Name == "LongCountAsync") &&
                                method.ContainingType.Name == "EntityFrameworkQueryableExtensions" &&
-                               method.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore";
+                               method.ContainingNamespace.IsEfCoreRoot();
 
             if (isSyncCount || isAsyncCount)
             {

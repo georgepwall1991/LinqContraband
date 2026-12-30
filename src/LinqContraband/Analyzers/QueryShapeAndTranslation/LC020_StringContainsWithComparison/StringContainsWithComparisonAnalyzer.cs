@@ -78,7 +78,7 @@ public sealed partial class StringContainsWithComparisonAnalyzer : DiagnosticAna
     private static bool IsStringComparison(ITypeSymbol? type)
     {
         return type?.Name == nameof(System.StringComparison) &&
-               type.ContainingNamespace?.ToString() == "System";
+               type.ContainingNamespace.IsSystemRoot();
     }
 
     private static bool ReceiverDependsOnParameter(IOperation? operation, IParameterSymbol parameter)

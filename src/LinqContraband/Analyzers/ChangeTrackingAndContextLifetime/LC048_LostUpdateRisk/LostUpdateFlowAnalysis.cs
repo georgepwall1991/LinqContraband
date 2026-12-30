@@ -6801,7 +6801,7 @@ internal static class LostUpdateFlowAnalysis
         {
             if (
                 current.Name == "Exception"
-                && current.ContainingNamespace?.ToDisplayString() == "System"
+                && current.ContainingNamespace.IsSystemRoot()
             )
             {
                 return true;
@@ -7843,7 +7843,7 @@ internal static class LostUpdateOperationFacts
                     Arity: 1,
                     TypeArguments.Length: 1,
                 } queryable
-            && queryable.ContainingNamespace?.ToDisplayString() == "System.Linq"
+            && queryable.ContainingNamespace.IsSystemLinq()
             && SymbolEqualityComparer.Default.Equals(queryable.TypeArguments[0], entityType);
     }
 
@@ -7888,7 +7888,7 @@ internal static class LostUpdateOperationFacts
     {
         return returnType is INamedTypeSymbol { Arity: 1, TypeArguments.Length: 1 } awaitable
             && awaitable.Name == typeName
-            && awaitable.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks"
+            && awaitable.ContainingNamespace.IsSystemTasks()
             && SymbolEqualityComparer.Default.Equals(awaitable.TypeArguments[0], resultType);
     }
 
@@ -7941,7 +7941,7 @@ internal static class LostUpdateOperationFacts
         var definition = containingType.OriginalDefinition;
         return definition.Arity == 1
             && definition.Name is "Task" or "ValueTask"
-            && definition.ContainingNamespace.ToDisplayString() == "System.Threading.Tasks";
+            && definition.ContainingNamespace.IsSystemTasks();
     }
 
     internal static bool IsFrameworkBlockingGetResult(
@@ -8151,7 +8151,7 @@ internal static class LostUpdateOperationFacts
                         Arity: 1,
                         TypeArguments.Length: 1,
                     } enumerable
-                && enumerable.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic"
+                && enumerable.ContainingNamespace.IsGenericCollections()
                 && enumerable.TypeArguments[0].SpecialType == SpecialType.System_Object
             )
             {
@@ -8198,7 +8198,7 @@ internal static class LostUpdateOperationFacts
     {
         return returnType is INamedTypeSymbol { Arity: 1, TypeArguments.Length: 1 } awaitable
             && awaitable.Name == typeName
-            && awaitable.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks"
+            && awaitable.ContainingNamespace.IsSystemTasks()
             && IsEntityTypeForMethod(awaitable.TypeArguments[0], entityType, method);
     }
 
@@ -8237,7 +8237,7 @@ internal static class LostUpdateOperationFacts
     {
         return type is INamedTypeSymbol { Arity: 1, TypeArguments.Length: 1 } enumerable
             && enumerable.Name == "IEnumerable"
-            && enumerable.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic"
+            && enumerable.ContainingNamespace.IsGenericCollections()
             && SymbolEqualityComparer.Default.Equals(enumerable.TypeArguments[0], entityType);
     }
 
@@ -8349,7 +8349,7 @@ internal static class LostUpdateOperationFacts
         return type is INamedTypeSymbol taskType
             && taskType.Name == "Task"
             && taskType.Arity == 1
-            && taskType.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks"
+            && taskType.ContainingNamespace.IsSystemTasks()
             && taskType.TypeArguments[0].SpecialType == SpecialType.System_Int32;
     }
 
@@ -8357,7 +8357,7 @@ internal static class LostUpdateOperationFacts
     {
         return parameter.RefKind == RefKind.None
             && parameter.Type.Name == "CancellationToken"
-            && parameter.Type.ContainingNamespace?.ToDisplayString() == "System.Threading";
+            && parameter.Type.ContainingNamespace.IsSystemThreading();
     }
 
     private static bool IsValueParameter(IParameterSymbol parameter, SpecialType specialType)
@@ -8404,7 +8404,7 @@ internal static class LostUpdateOperationFacts
             !definition.IsStatic
             && definition.ContainingType.OriginalDefinition
                 is { Name: "DatabaseFacade", Arity: 0 } facadeType
-            && facadeType.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore";
+            && facadeType.ContainingNamespace.IsEfCoreRoot();
         if (!isExtension && !isInstance)
             return false;
 
@@ -8469,13 +8469,13 @@ internal static class LostUpdateOperationFacts
     private static bool IsSystemGuidType(ITypeSymbol type)
     {
         return type.OriginalDefinition.Name == "Guid"
-            && type.ContainingNamespace?.ToDisplayString() == "System";
+            && type.ContainingNamespace.IsSystemRoot();
     }
 
     private static bool IsEfDatabaseFacadeType(ITypeSymbol type)
     {
         return type.OriginalDefinition is INamedTypeSymbol { Name: "DatabaseFacade", Arity: 0 }
-            && type.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore";
+            && type.ContainingNamespace.IsEfCoreRoot();
     }
 
     private static bool IsEfContextTransactionType(ITypeSymbol type)
@@ -8613,7 +8613,7 @@ internal static class LostUpdateOperationFacts
             return false;
         }
 
-        return functionType.ContainingNamespace?.ToDisplayString() == "System";
+        return functionType.ContainingNamespace.IsSystemRoot();
     }
 
     internal static bool IsEfPropertyEntryIsModifiedProperty(IPropertySymbol property)
@@ -8646,7 +8646,7 @@ internal static class LostUpdateOperationFacts
                 == "System.Threading"
             && method.ReturnType.OriginalDefinition
                 is INamedTypeSymbol { Name: "Task", Arity: 0 } taskType
-            && taskType.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
+            && taskType.ContainingNamespace.IsSystemTasks();
     }
 
     internal static bool IsEfChangeTrackerClearMethod(IMethodSymbol method)
@@ -8715,13 +8715,13 @@ internal static class LostUpdateOperationFacts
         return property.Name == propertyName
             && property.ContainingType.OriginalDefinition.Name == containingTypeName
             && property.ContainingType.OriginalDefinition.Arity == 0
-            && property.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore";
+            && property.ContainingNamespace.IsEfCoreRoot();
     }
 
     private static bool IsEfType(ITypeSymbol type, string typeName)
     {
         return type.OriginalDefinition.Name == typeName
-            && type.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore";
+            && type.ContainingNamespace.IsEfCoreRoot();
     }
 
     private static bool IsEfChangeTrackingType(ITypeSymbol type, string typeName, int? arity = null)
@@ -8739,7 +8739,7 @@ internal static class LostUpdateOperationFacts
         {
             if (
                 current.Name == "DbContext"
-                && current.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore"
+                && current.ContainingNamespace.IsEfCoreRoot()
             )
                 return true;
         }
@@ -8753,7 +8753,7 @@ internal static class LostUpdateOperationFacts
         {
             if (
                 current.Name == "DbSet"
-                && current.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore"
+                && current.ContainingNamespace.IsEfCoreRoot()
                 && current.TypeArguments.Length == 1
                 && current.TypeArguments[0] is INamedTypeSymbol namedEntity
             )

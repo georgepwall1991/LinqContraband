@@ -143,7 +143,7 @@ public sealed partial class SyncBlockerAnalyzer : DiagnosticAnalyzer
                 return false;
 
             if (invocation.TargetMethod.ContainingType.Name == "Queryable" &&
-                invocation.TargetMethod.ContainingType.ContainingNamespace?.ToString() == "System.Linq")
+                invocation.TargetMethod.ContainingType.ContainingNamespace.IsSystemLinq())
             {
                 return true;
             }

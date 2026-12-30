@@ -86,7 +86,7 @@ public sealed partial class UnboundedQueryMaterializationAnalyzer : DiagnosticAn
                 continue;
 
             if (current.Parent is { Type: INamedTypeSymbol { Name: "Expression", TypeArguments.Length: 1 } converted } conversion &&
-                converted.ContainingNamespace?.ToDisplayString() == "System.Linq.Expressions" &&
+                converted.ContainingNamespace.IsLinqExpressions() &&
                 IsQueryOperatorArgument(conversion))
             {
                 return true;

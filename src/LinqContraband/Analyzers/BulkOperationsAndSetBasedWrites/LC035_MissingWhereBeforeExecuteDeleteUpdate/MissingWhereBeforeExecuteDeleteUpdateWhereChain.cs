@@ -87,7 +87,7 @@ public sealed partial class MissingWhereBeforeExecuteDeleteUpdateAnalyzer
     private static bool IsKnownLinqWhere(IMethodSymbol method)
     {
         return method.Name == "Where" &&
-               method.ContainingNamespace?.ToString() == "System.Linq" &&
+               method.ContainingNamespace.IsSystemLinq() &&
                method.ContainingType?.Name is "Queryable" or "Enumerable";
     }
 
@@ -118,7 +118,7 @@ public sealed partial class MissingWhereBeforeExecuteDeleteUpdateAnalyzer
     private static bool IsPredicateExpressionType(ITypeSymbol? type)
     {
         return type is INamedTypeSymbol { Name: "Expression" } expression &&
-               expression.ContainingNamespace?.ToString() == "System.Linq.Expressions" &&
+               expression.ContainingNamespace.IsLinqExpressions() &&
                expression.TypeArguments.Length == 1 &&
                expression.TypeArguments[0] is INamedTypeSymbol { Name: "Func" } func &&
                func.TypeArguments.Length == 2 &&

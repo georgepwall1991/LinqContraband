@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using LinqContraband.Catalog;
+using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
@@ -77,7 +78,7 @@ public sealed partial class AvoidDateTimeNowAnalyzer : DiagnosticAnalyzer
         var containingType = property.ContainingType;
         var isDateTime = containingType.SpecialType == SpecialType.System_DateTime;
         var isDateTimeOffset = !isDateTime && containingType.Name == "DateTimeOffset" &&
-                               containingType.ContainingNamespace.ToString() == "System";
+                               containingType.ContainingNamespace.IsSystemRoot();
 
         if (!isDateTime && !isDateTimeOffset) return;
 
@@ -99,7 +100,7 @@ public sealed partial class AvoidDateTimeNowAnalyzer : DiagnosticAnalyzer
         var containingType = property.ContainingType;
         var isDateTime = containingType.SpecialType == SpecialType.System_DateTime;
         var isDateTimeOffset = !isDateTime && containingType.Name == "DateTimeOffset" &&
-                               containingType.ContainingNamespace.ToString() == "System";
+                               containingType.ContainingNamespace.IsSystemRoot();
 
         return isDateTime || isDateTimeOffset;
     }

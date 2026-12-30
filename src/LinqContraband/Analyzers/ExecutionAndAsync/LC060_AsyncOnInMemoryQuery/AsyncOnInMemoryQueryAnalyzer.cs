@@ -85,7 +85,7 @@ public sealed class AsyncOnInMemoryQueryAnalyzer : DiagnosticAnalyzer
         return original.IsStatic &&
                original.Parameters.Length > 0 &&
                original.ContainingType is { Name: "EntityFrameworkQueryableExtensions" } containingType &&
-               containingType.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore" &&
+               containingType.ContainingNamespace.IsEfCoreRoot() &&
                (original.Name == "AsAsyncEnumerable" ||
                 original.Name.EndsWith("Async", System.StringComparison.Ordinal));
     }

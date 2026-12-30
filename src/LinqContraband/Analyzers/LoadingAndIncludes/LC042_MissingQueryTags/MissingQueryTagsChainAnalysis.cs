@@ -90,12 +90,12 @@ public sealed partial class MissingQueryTagsAnalyzer
         return IsSystemLinqType(containingType, "Queryable") ||
                IsSystemLinqType(containingType, "Enumerable") ||
                (containingType.Name == "EntityFrameworkQueryableExtensions" &&
-                containingType.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore");
+                containingType.ContainingNamespace.IsEfCoreRoot());
     }
 
     private static bool IsSystemLinqType(INamedTypeSymbol type, string name)
     {
-        return type.Name == name && type.ContainingNamespace?.ToString() == "System.Linq";
+        return type.Name == name && type.ContainingNamespace.IsSystemLinq();
     }
 
     private static bool HasLambdaArgument(IInvocationOperation invocation)
@@ -148,6 +148,6 @@ public sealed partial class MissingQueryTagsAnalyzer
     private static bool IsExpressionTreeType(ITypeSymbol? type)
     {
         return type is INamedTypeSymbol { Name: "Expression", IsGenericType: true } named &&
-               named.ContainingNamespace?.ToString() == "System.Linq.Expressions";
+               named.ContainingNamespace.IsLinqExpressions();
     }
 }

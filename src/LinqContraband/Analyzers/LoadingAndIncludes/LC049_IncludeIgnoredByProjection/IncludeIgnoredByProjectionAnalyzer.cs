@@ -126,7 +126,7 @@ public sealed partial class IncludeIgnoredByProjectionAnalyzer : DiagnosticAnaly
         var original = method.ReducedFrom ?? method;
         return original.Name == "Include" &&
                original.ContainingType?.Name == "EntityFrameworkQueryableExtensions" &&
-               original.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore";
+               original.ContainingNamespace.IsEfCoreRoot();
     }
 
     private static bool IsEntityPreservingOperator(IMethodSymbol method)
@@ -141,7 +141,7 @@ public sealed partial class IncludeIgnoredByProjectionAnalyzer : DiagnosticAnaly
         }
 
         if (original.ContainingType?.Name == "EntityFrameworkQueryableExtensions" &&
-            original.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+            original.ContainingNamespace.IsEfCoreRoot())
         {
             return original.Name is "ThenInclude" or "AsNoTracking" or "AsNoTrackingWithIdentityResolution" or
                 "AsTracking" or "TagWith" or "TagWithCallSite" or "IgnoreQueryFilters" or "IgnoreAutoIncludes" or
@@ -149,7 +149,7 @@ public sealed partial class IncludeIgnoredByProjectionAnalyzer : DiagnosticAnaly
         }
 
         if (original.ContainingType?.Name == "RelationalQueryableExtensions" &&
-            original.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+            original.ContainingNamespace.IsEfCoreRoot())
         {
             return original.Name is "AsSplitQuery" or "AsSingleQuery";
         }

@@ -21,7 +21,7 @@ public sealed partial class EmptyQueryAggregateAnalyzer
         // Stop at later filters so they can remove that row again.
         if (sourceRoot is IInvocationOperation { TargetMethod: { Name: "DefaultIfEmpty", TypeArguments.Length: 1 } } fallback &&
             fallback.TargetMethod.ContainingType is { Name: "Queryable" } type &&
-            type.ContainingNamespace.ToDisplayString() == "System.Linq" &&
+            type.ContainingNamespace.IsSystemLinq() &&
             fallback.TargetMethod.TypeArguments[0].IsValueType)
             return true;
 

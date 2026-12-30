@@ -497,7 +497,7 @@ internal static partial class NPlusOneLooperAnalysis
     private static bool IsCancellationType(ITypeSymbol? type)
     {
         return type is INamedTypeSymbol { Name: "CancellationToken" or "CancellationTokenSource" } named &&
-               named.ContainingNamespace?.ToDisplayString() == "System.Threading";
+               named.ContainingNamespace.IsSystemThreading();
     }
 
     /// <summary>

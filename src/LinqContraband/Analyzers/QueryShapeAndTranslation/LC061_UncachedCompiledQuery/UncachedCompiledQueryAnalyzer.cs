@@ -101,7 +101,7 @@ public sealed class UncachedCompiledQueryAnalyzer : DiagnosticAnalyzer
     {
         return method.Name is "CompileQuery" or "CompileAsyncQuery" &&
                method.ContainingType is { Name: "EF", IsStatic: true } type &&
-               type.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore";
+               type.ContainingNamespace.IsEfCoreRoot();
     }
 
     private static bool CompilesOnEveryCall(InvocationExpressionSyntax compile, SemanticModel semanticModel)

@@ -43,6 +43,31 @@ namespace Microsoft.EntityFrameworkCore
 }
 ";
 
+    [Theory]
+    [InlineData("Microsoft.EntityFrameworkCoreHelpers", false)]
+    [InlineData("System.Data.EntityTools", false)]
+    [InlineData("Microsoft.EntityFrameworkCore.Extensions", true)]
+    [InlineData("System.Data.Entity", true)]
+    public Task AsyncMethod_UsesCompleteNamespaceSegments(string ns, bool reports)
+    {
+        var call = ns + ".Api.ReadAsync()";
+        return VerifyCS.VerifyAnalyzerAsync("""
+            using System.Threading;
+            using System.Threading.Tasks;
+            namespace NS
+            {
+                public static class Api
+                {
+                    public static Task ReadAsync(CancellationToken token = default) => Task.CompletedTask;
+                }
+            }
+            class Service
+            {
+                public Task Read(CancellationToken token) => CALL;
+            }
+            """.Replace("NS", ns).Replace("CALL", reports ? "{|LC026:" + call + "|}" : call));
+    }
+
     [Fact]
     public async Task ToListAsync_WithoutToken_WithParameterInScope_ShouldTriggerLC026()
     {

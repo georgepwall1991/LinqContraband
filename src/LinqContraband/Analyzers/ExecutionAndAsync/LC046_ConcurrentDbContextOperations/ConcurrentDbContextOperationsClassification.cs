@@ -155,8 +155,8 @@ public sealed partial class ConcurrentDbContextOperationsAnalyzer
         return type.IsDbContext() ||
             type.IsDbSet() ||
             type.IsIQueryable() ||
-            (type.Name == "IOrderedQueryable" && type.ContainingNamespace?.ToString() == "System.Linq") ||
-            (type.Name == "DatabaseFacade" && type.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore");
+            (type.Name == "IOrderedQueryable" && type.ContainingNamespace.IsSystemLinq()) ||
+            (type.Name == "DatabaseFacade" && type.ContainingNamespace.IsEfCoreRoot());
     }
 
     private static bool TryClassifyDirectLocalFunctionEfTask(
@@ -731,7 +731,7 @@ public sealed partial class ConcurrentDbContextOperationsAnalyzer
              current = current.OverriddenMethod)
         {
             if (current.ContainingType.Name == "DbContext" &&
-                current.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+                current.ContainingNamespace.IsEfCoreRoot())
             {
                 return true;
             }
@@ -753,7 +753,7 @@ public sealed partial class ConcurrentDbContextOperationsAnalyzer
              current = current.OverriddenMethod)
         {
             if (current.ContainingType.Name == "DbSet" &&
-                current.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+                current.ContainingNamespace.IsEfCoreRoot())
             {
                 return true;
             }
@@ -789,7 +789,7 @@ public sealed partial class ConcurrentDbContextOperationsAnalyzer
         var method = invocation.TargetMethod;
         return DatabaseFacadeAsyncSinkNames.Contains(method.Name) &&
                method.ContainingType.Name == "RelationalDatabaseFacadeExtensions" &&
-               method.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore";
+               method.ContainingNamespace.IsEfCoreRoot();
     }
 
     private static bool ReturnsTaskLike(ITypeSymbol? type)
@@ -798,7 +798,7 @@ public sealed partial class ConcurrentDbContextOperationsAnalyzer
             return false;
 
         return type.Name is "Task" or "ValueTask" &&
-               type.ContainingNamespace?.ToString() == "System.Threading.Tasks";
+               type.ContainingNamespace.IsSystemTasks();
     }
 
     private static bool TryResolveQueryContext(

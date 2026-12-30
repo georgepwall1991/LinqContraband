@@ -144,7 +144,7 @@ public sealed partial class MultipleOrderByAnalyzer : DiagnosticAnalyzer
     {
         return (method.Name == "OrderBy" || method.Name == "OrderByDescending") &&
                (method.ContainingType.Name == "Enumerable" || method.ContainingType.Name == "Queryable") &&
-               method.ContainingNamespace?.ToString() == "System.Linq";
+               method.ContainingNamespace.IsSystemLinq();
     }
 
     private bool IsSortMethod(IMethodSymbol method)
@@ -152,6 +152,6 @@ public sealed partial class MultipleOrderByAnalyzer : DiagnosticAnalyzer
         return (method.Name == "OrderBy" || method.Name == "OrderByDescending" ||
                 method.Name == "ThenBy" || method.Name == "ThenByDescending") &&
                (method.ContainingType.Name == "Enumerable" || method.ContainingType.Name == "Queryable") &&
-               method.ContainingNamespace?.ToString() == "System.Linq";
+               method.ContainingNamespace.IsSystemLinq();
     }
 }

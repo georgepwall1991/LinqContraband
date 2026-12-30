@@ -1,19 +1,38 @@
-using System;
 using Microsoft.CodeAnalysis;
 
 namespace LinqContraband.Extensions;
 
 public static partial class AnalysisExtensions
 {
+    // Match complete namespace segments without formatting a symbol on each operation.
+    internal static bool IsSystemRoot(this INamespaceSymbol? ns)
+        => ns is { Name: "System", ContainingNamespace.IsGlobalNamespace: true };
+
+    internal static bool IsEfCoreRoot(this INamespaceSymbol? ns)
+        => ns is { Name: "EntityFrameworkCore", ContainingNamespace: { Name: "Microsoft", ContainingNamespace.IsGlobalNamespace: true } };
+
+    internal static bool IsSystemLinq(this INamespaceSymbol? ns)
+        => ns is { Name: "Linq" } && ns.ContainingNamespace.IsSystemRoot();
+
+    internal static bool IsSystemThreading(this INamespaceSymbol? ns)
+        => ns is { Name: "Threading" } && ns.ContainingNamespace.IsSystemRoot();
+
+    internal static bool IsSystemTasks(this INamespaceSymbol? ns)
+        => ns is { Name: "Tasks" } && ns.ContainingNamespace.IsSystemThreading();
+
+    internal static bool IsLinqExpressions(this INamespaceSymbol? ns)
+        => ns is { Name: "Expressions" } && ns.ContainingNamespace.IsSystemLinq();
+
+    internal static bool IsGenericCollections(this INamespaceSymbol? ns)
+        => ns is { Name: "Generic", ContainingNamespace.Name: "Collections" } &&
+           ns.ContainingNamespace.ContainingNamespace.IsSystemRoot();
+
     public static bool IsFrameworkMethod(this IMethodSymbol method)
     {
-        var ns = method.ContainingNamespace?.ToString();
-        if (ns is null || ns.Length == 0) return false;
-
-        return ns.Equals("System", StringComparison.Ordinal) ||
-               ns.StartsWith("System.", StringComparison.Ordinal) ||
-               ns.Equals("Microsoft", StringComparison.Ordinal) ||
-               ns.StartsWith("Microsoft.", StringComparison.Ordinal);
+        var ns = method.ContainingNamespace;
+        while (ns?.ContainingNamespace is { IsGlobalNamespace: false } parent)
+            ns = parent;
+        return ns?.Name is "System" or "Microsoft";
     }
 
     public static bool IsIQueryable(this ITypeSymbol? type)
@@ -30,7 +49,7 @@ public static partial class AnalysisExtensions
 
     private static bool IsIQueryableType(ITypeSymbol type)
     {
-        return type.Name == "IQueryable" && type.ContainingNamespace?.ToString() == "System.Linq";
+        return type.Name == "IQueryable" && type.ContainingNamespace.IsSystemLinq();
     }
 
     public static bool IsDbContext(this ITypeSymbol? type)
@@ -39,7 +58,7 @@ public static partial class AnalysisExtensions
         while (current != null)
         {
             if (current.Name == "DbContext" &&
-                current.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+                current.ContainingNamespace.IsEfCoreRoot())
                 return true;
 
             current = current.BaseType;
@@ -54,7 +73,7 @@ public static partial class AnalysisExtensions
         while (current != null)
         {
             if (current.Name == "DbSet" &&
-                current.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+                current.ContainingNamespace.IsEfCoreRoot())
                 return true;
 
             current = current.BaseType;

@@ -90,7 +90,7 @@ internal static partial class NPlusOneLooperAnalysis
         var annotation = method.ReturnNullableAnnotation;
         if (resultType is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } taskType &&
             taskType.Name is "Task" or "ValueTask" &&
-            taskType.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks")
+            taskType.ContainingNamespace.IsSystemTasks())
         {
             resultType = taskType.TypeArguments[0];
             annotation = taskType.TypeArgumentNullableAnnotations[0];
@@ -134,7 +134,7 @@ internal static partial class NPlusOneLooperAnalysis
         for (var type = source?.Type; type != null; type = type.BaseType)
         {
             if (type is INamedTypeSymbol { Name: "DbSet", Arity: 1 } dbSet &&
-                dbSet.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore")
+                dbSet.ContainingNamespace.IsEfCoreRoot())
             {
                 return true;
             }

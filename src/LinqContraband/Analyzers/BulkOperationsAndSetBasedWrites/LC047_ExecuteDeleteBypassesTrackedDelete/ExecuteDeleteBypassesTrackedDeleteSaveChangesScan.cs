@@ -844,7 +844,7 @@ internal sealed partial class TrackedDeletePipelineEvidence
             return false;
 
         return symbol.ContainingType?.Name == "EntityState" &&
-               symbol.ContainingType.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore";
+               symbol.ContainingType.ContainingNamespace.IsEfCoreRoot();
     }
 
     private static bool IsConstantTrue(IOperation? operation)

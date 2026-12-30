@@ -149,7 +149,7 @@ public sealed partial class AsyncEnumerableBufferingAnalyzer : DiagnosticAnalyze
     private static bool IsAsyncEnumerableType(ITypeSymbol type)
     {
         return type.MetadataName == "IAsyncEnumerable`1" &&
-               type.ContainingNamespace?.ToString() == "System.Collections.Generic";
+               type.ContainingNamespace.IsGenericCollections();
     }
 
 }

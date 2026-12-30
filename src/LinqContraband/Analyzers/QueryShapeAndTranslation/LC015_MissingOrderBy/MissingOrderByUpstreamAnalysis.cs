@@ -188,12 +188,12 @@ public sealed partial class MissingOrderByAnalyzer
 
     private bool IsOrderedQueryable(ITypeSymbol type)
     {
-        if (type.Name == "IOrderedQueryable" && type.ContainingNamespace?.ToString() == "System.Linq")
+        if (type.Name == "IOrderedQueryable" && type.ContainingNamespace.IsSystemLinq())
             return true;
 
         foreach (var i in type.AllInterfaces)
         {
-            if (i.Name == "IOrderedQueryable" && i.ContainingNamespace?.ToString() == "System.Linq")
+            if (i.Name == "IOrderedQueryable" && i.ContainingNamespace.IsSystemLinq())
                 return true;
         }
 

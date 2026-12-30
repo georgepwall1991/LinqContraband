@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using LinqContraband.Catalog;
+using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
@@ -77,6 +78,6 @@ public sealed partial class CartesianExplosionAnalyzer : DiagnosticAnalyzer
     private static bool IsRelevantQueryOperator(IMethodSymbol method)
     {
         return method.Name is "Include" or "ThenInclude" or "AsSplitQuery" or "AsSingleQuery" &&
-               method.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore";
+               method.ContainingNamespace.IsEfCoreRoot();
     }
 }

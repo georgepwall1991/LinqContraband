@@ -298,6 +298,6 @@ public sealed class AvoidIgnoreQueryFiltersAnalyzer : DiagnosticAnalyzer
     {
         return method.Name == "IgnoreQueryFilters" &&
                method.ContainingType?.Name == "EntityFrameworkQueryableExtensions" &&
-               method.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore";
+               method.ContainingNamespace.IsEfCoreRoot();
     }
 }

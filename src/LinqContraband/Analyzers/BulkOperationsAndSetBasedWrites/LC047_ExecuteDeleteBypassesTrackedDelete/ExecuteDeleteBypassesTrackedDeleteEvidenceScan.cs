@@ -24,9 +24,10 @@ internal sealed partial class TrackedDeletePipelineEvidence
 
     private void Scan(CancellationToken cancellationToken)
     {
+        var contexts = new List<INamedTypeSymbol>();
         var interceptorConversions = new Dictionary<INamedTypeSymbol, ConversionScan>(SymbolEqualityComparer.Default);
 
-        foreach (var type in EnumerateSourceTypes(compilation.GlobalNamespace, cancellationToken))
+        foreach (var type in EnumerateSourceTypes(compilation.Assembly.GlobalNamespace, cancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -35,6 +36,7 @@ internal sealed partial class TrackedDeletePipelineEvidence
 
             if (type.IsDbContext())
             {
+                contexts.Add(type);
                 ScanContextType(type, cancellationToken);
                 continue;
             }
@@ -47,12 +49,12 @@ internal sealed partial class TrackedDeletePipelineEvidence
             }
         }
 
-        foreach (var type in EnumerateSourceTypes(compilation.GlobalNamespace, cancellationToken))
+        if (interceptorConversions.Count == 0)
+            return;
+
+        foreach (var type in contexts)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!type.IsDbContext() || IsFrameworkDbContext(type))
-                continue;
-
             foreach (var interceptorType in GetRegisteredInterceptorTypes(type, cancellationToken))
             {
                 if (!TryGetInterceptorConversion(interceptorType, interceptorConversions, out var conversion))
@@ -111,7 +113,7 @@ internal sealed partial class TrackedDeletePipelineEvidence
     private static bool IsFrameworkDbContext(INamedTypeSymbol type)
     {
         return type.Name == "DbContext" &&
-               type.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore";
+               type.ContainingNamespace.IsEfCoreRoot();
     }
 
     private static bool IsSaveChangesInterceptor(INamedTypeSymbol type)

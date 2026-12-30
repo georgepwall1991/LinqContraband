@@ -116,7 +116,7 @@ public sealed partial class MissingWhereBeforeExecuteDeleteUpdateAnalyzer
         return invocation.SemanticModel?.GetDeclaredSymbol(declaration) is IMethodSymbol symbol &&
                symbol.Parameters.All(parameter =>
                    parameter.Type is { Name: "CancellationToken" } type &&
-                   type.ContainingNamespace?.ToString() == "System.Threading");
+                   type.ContainingNamespace.IsSystemThreading());
     }
 
     private static bool IsBareTable(IOperation? receiver)

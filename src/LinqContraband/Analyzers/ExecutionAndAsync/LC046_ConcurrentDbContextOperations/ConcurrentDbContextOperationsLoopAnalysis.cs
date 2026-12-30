@@ -564,7 +564,7 @@ public sealed partial class ConcurrentDbContextOperationsAnalyzer
                    Name: "FormattableString",
                    Arity: 0
                } formattableString &&
-               formattableString.ContainingNamespace?.ToString() == "System";
+               formattableString.ContainingNamespace.IsSystemRoot();
     }
 
     private static bool IsRequiredTerminalArgument(
@@ -658,7 +658,7 @@ public sealed partial class ConcurrentDbContextOperationsAnalyzer
                    Name: "FormattableString",
                    Arity: 0
                } formattableString &&
-               formattableString.ContainingNamespace?.ToString() == "System";
+               formattableString.ContainingNamespace.IsSystemRoot();
     }
 
     private static bool OperationIsDefinitelyNonEmptySql(
@@ -763,7 +763,7 @@ public sealed partial class ConcurrentDbContextOperationsAnalyzer
             Name: "CancellationToken",
             Arity: 0
         } token &&
-               token.ContainingNamespace?.ToString() == "System.Threading";
+               token.ContainingNamespace.IsSystemThreading();
     }
 
     private static bool OperationIsDefinitelyCancelledToken(

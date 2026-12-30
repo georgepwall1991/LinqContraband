@@ -61,7 +61,7 @@ public sealed partial class MissingExplicitForeignKeyAnalyzer : DiagnosticAnalyz
 
         if (!namedType.IsDbContext()) return;
         if (namedType.Name == "DbContext" &&
-            namedType.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+            namedType.ContainingNamespace.IsEfCoreRoot())
             return;
 
         var entityTypes = CollectDbSetEntityTypes(namedType);

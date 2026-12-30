@@ -1,3 +1,4 @@
+using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 
 namespace LinqContraband.Analyzers.LC027_MissingExplicitForeignKey;
@@ -25,7 +26,7 @@ public sealed partial class MissingExplicitForeignKeyAnalyzer
         foreach (var iface in type.AllInterfaces)
         {
             if (iface.IsGenericType && iface.Name == "IEnumerable" &&
-                iface.ContainingNamespace?.ToString() == "System.Collections.Generic")
+                iface.ContainingNamespace.IsGenericCollections())
             {
                 return true;
             }

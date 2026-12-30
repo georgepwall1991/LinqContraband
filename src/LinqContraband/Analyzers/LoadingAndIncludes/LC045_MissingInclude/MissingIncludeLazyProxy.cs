@@ -46,7 +46,7 @@ public sealed partial class MissingIncludeAnalyzer
                 } call &&
                 call.Arguments[0].Value is IParameterReferenceOperation builder &&
                 call.Arguments[1].Value.ConstantValue is { HasValue: true, Value: true } &&
-                call.TargetMethod.ContainingNamespace.ToDisplayString() == "Microsoft.EntityFrameworkCore" &&
+                call.TargetMethod.ContainingNamespace.IsEfCoreRoot() &&
                 SymbolEqualityComparer.Default.Equals(builder.Parameter, method.Parameters[0]);
         }
         return false;

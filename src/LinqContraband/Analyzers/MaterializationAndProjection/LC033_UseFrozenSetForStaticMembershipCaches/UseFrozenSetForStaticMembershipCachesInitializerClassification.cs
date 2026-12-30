@@ -104,7 +104,7 @@ internal static partial class UseFrozenSetForStaticMembershipCachesAnalysis
     private static bool IsEnumerableInterface(INamedTypeSymbol type, ITypeSymbol elementType)
     {
         return type.Name == "IEnumerable" &&
-               type.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" &&
+               type.ContainingNamespace.IsGenericCollections() &&
                type.TypeArguments.Length == 1 &&
                SymbolEqualityComparer.Default.Equals(type.TypeArguments[0], elementType);
     }
@@ -114,7 +114,7 @@ internal static partial class UseFrozenSetForStaticMembershipCachesAnalysis
         return type is INamedTypeSymbol namedType &&
                elementType is not null &&
                namedType.Name == "IEqualityComparer" &&
-               namedType.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic" &&
+               namedType.ContainingNamespace.IsGenericCollections() &&
                namedType.TypeArguments.Length == 1 &&
                SymbolEqualityComparer.Default.Equals(namedType.TypeArguments[0], elementType);
     }

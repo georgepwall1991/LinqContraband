@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- LC026 checks whole EF namespace segments. Methods under unrelated names such as `Microsoft.EntityFrameworkCoreHelpers` no longer trigger cancellation advice.
+
 - LC007 and LC010 follow constant Skip and SkipLast counts, TakeLast bounds and DefaultIfEmpty when deciding whether a loop can repeat.
 
 - LC007 and LC010 recognize foreach and per-element callback inputs capped at one element, including LINQ filters and projections after Take(1).
@@ -32,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - LC031 now reports SQLite queries with an unlimited count such as `LIMIT 0-1` or `LIMIT 5, 0-1` and accepts parenthesized counts such as `LIMIT (10)`. The raw SQL check scans the text directly, avoiding the token list and uppercased word allocations.
 
 ### Changed
+
+- All 63 analyzers reuse their immutable diagnostic lists. Common namespace checks walk Roslyn symbols directly. LC012 and LC047 defer tracked-delete analysis until a candidate appears and scan source types in the current assembly. LC026 avoids scope lookup for calls already passing a token.
 
 - Build with the .NET 11 SDK and run tests and sample verification on .NET 8 through 11. The EF Core 11 sample expects EF1004 in place of LC051.
 

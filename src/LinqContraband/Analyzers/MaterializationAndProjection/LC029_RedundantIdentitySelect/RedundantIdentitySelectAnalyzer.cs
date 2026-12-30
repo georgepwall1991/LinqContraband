@@ -101,7 +101,7 @@ public sealed partial class RedundantIdentitySelectAnalyzer : DiagnosticAnalyzer
     private bool IsEnumerable(ITypeSymbol? type)
     {
         if (type == null) return false;
-        if (type.Name == "IEnumerable" && type.ContainingNamespace?.ToString() == "System.Collections.Generic") return true;
-        return type.AllInterfaces.Any(i => i.Name == "IEnumerable" && i.ContainingNamespace?.ToString() == "System.Collections.Generic");
+        if (type.Name == "IEnumerable" && type.ContainingNamespace.IsGenericCollections()) return true;
+        return type.AllInterfaces.Any(i => i.Name == "IEnumerable" && i.ContainingNamespace.IsGenericCollections());
     }
 }

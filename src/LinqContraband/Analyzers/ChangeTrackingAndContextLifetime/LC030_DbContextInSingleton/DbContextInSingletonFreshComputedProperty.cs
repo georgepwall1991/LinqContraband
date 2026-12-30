@@ -84,6 +84,6 @@ public sealed partial class DbContextInSingletonAnalyzer
     private static bool IsDbContextFactoryDefinition(INamedTypeSymbol type)
     {
         return type.Name == "IDbContextFactory" &&
-               type.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore";
+               type.ContainingNamespace.IsEfCoreRoot();
     }
 }

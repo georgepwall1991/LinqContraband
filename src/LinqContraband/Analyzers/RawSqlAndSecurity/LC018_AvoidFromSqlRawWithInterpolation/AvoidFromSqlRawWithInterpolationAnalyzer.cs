@@ -96,7 +96,7 @@ public sealed partial class AvoidFromSqlRawWithInterpolationAnalyzer : Diagnosti
         {
             if (member is IMethodSymbol { Parameters.Length: >= 2 } candidate &&
                 candidate.Parameters[1].Type.Name == "FormattableString" &&
-                candidate.Parameters[1].Type.ContainingNamespace?.ToDisplayString() == "System" &&
+                candidate.Parameters[1].Type.ContainingNamespace.IsSystemRoot() &&
                 !candidate.IsObsolete())
                 return true;
         }

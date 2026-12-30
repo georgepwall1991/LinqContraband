@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Threading;
+using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 
 namespace LinqContraband.Analyzers.LC047_ExecuteDeleteBypassesTrackedDelete;
@@ -15,7 +16,7 @@ internal sealed partial class TrackedDeletePipelineEvidence
     private readonly Compilation compilation;
     private readonly object gate = new();
     private readonly INamedTypeSymbol? entityTypeConfigurationInterface;
-    private bool scanned;
+    private volatile bool scanned;
 
     private TrackedDeletePipelineEvidence(Compilation compilation)
     {
@@ -26,26 +27,7 @@ internal sealed partial class TrackedDeletePipelineEvidence
 
     public static TrackedDeletePipelineEvidence Get(Compilation compilation, CancellationToken cancellationToken)
     {
-        TrackedDeletePipelineEvidence evidence;
-#if NETSTANDARD2_0 || NETSTANDARD2_1
-        if (!Cache.TryGetValue(compilation, out evidence))
-        {
-            evidence = new TrackedDeletePipelineEvidence(compilation);
-            try
-            {
-                Cache.Add(compilation, evidence);
-            }
-            catch (System.ArgumentException)
-            {
-                if (!Cache.TryGetValue(compilation, out var raced))
-                    evidence = raced ?? evidence;
-                else
-                    evidence = raced;
-            }
-        }
-#else
-        evidence = Cache.GetValue(compilation, static c => new TrackedDeletePipelineEvidence(c));
-#endif
+        var evidence = Cache.GetValue(compilation, static c => new TrackedDeletePipelineEvidence(c));
         evidence.EnsureScanned(cancellationToken);
         return evidence;
     }
@@ -123,7 +105,7 @@ internal sealed partial class TrackedDeletePipelineEvidence
         for (var current = contextType as INamedTypeSymbol; current != null; current = current.BaseType)
         {
             if (current.Name == "DbContext" &&
-                current.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+                current.ContainingNamespace.IsEfCoreRoot())
             {
                 yield break;
             }

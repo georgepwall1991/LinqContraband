@@ -29,7 +29,7 @@ public sealed partial class AvoidDateTimeNowAnalyzer
         var method = invocation.TargetMethod;
         return TargetLinqMethods.Contains(method.Name) &&
                method.ContainingType.Name == "Queryable" &&
-               method.ContainingNamespace?.ToString() == "System.Linq" &&
+               method.ContainingNamespace.IsSystemLinq() &&
                // list.AsQueryable() runs on LINQ to Objects, where the clock is read per call anyway.
                !invocation.GetInvocationReceiver().IsProvablyInMemoryQueryable();
     }

@@ -51,7 +51,7 @@ public sealed partial class ExcessiveEagerLoadingAnalyzer
         if (invocation.GetInvocationReceiverType()?.IsIQueryable() != true)
             return false;
 
-        if (invocation.TargetMethod.ContainingNamespace?.ToString() == "System.Linq" &&
+        if (invocation.TargetMethod.ContainingNamespace.IsSystemLinq() &&
             invocation.TargetMethod.ContainingType.Name == "Queryable")
         {
             return invocation.TargetMethod.Name is

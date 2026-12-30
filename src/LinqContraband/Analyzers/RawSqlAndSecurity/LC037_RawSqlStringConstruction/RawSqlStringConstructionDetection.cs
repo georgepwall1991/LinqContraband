@@ -93,14 +93,14 @@ public sealed partial class RawSqlStringConstructionAnalyzer
     {
         return method.Name == "Format" &&
                method.ContainingType.Name == "String" &&
-               method.ContainingNamespace?.ToString() == "System";
+               method.ContainingNamespace.IsSystemRoot();
     }
 
     private static bool IsStringConcat(IMethodSymbol method)
     {
         return method.Name == "Concat" &&
                method.ContainingType.Name == "String" &&
-               method.ContainingNamespace?.ToString() == "System";
+               method.ContainingNamespace.IsSystemRoot();
     }
 
     private static bool IsStringBuilderToString(IInvocationOperation invocation)

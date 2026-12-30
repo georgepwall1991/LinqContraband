@@ -63,14 +63,14 @@ public sealed partial class AvoidStringCaseConversionAnalyzer
     {
         if (TargetLinqMethods.Contains(method.Name) &&
             method.ContainingType.Name == "Queryable" &&
-            method.ContainingNamespace?.ToString() == "System.Linq")
+            method.ContainingNamespace.IsSystemLinq())
         {
             return true;
         }
 
         return TargetEfAsyncPredicateMethods.Contains(method.Name) &&
                method.ContainingType.Name == "EntityFrameworkQueryableExtensions" &&
-               method.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore";
+               method.ContainingNamespace.IsEfCoreRoot();
     }
 
     private static bool IsLambdaScopedToEntityFrameworkSource(

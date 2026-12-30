@@ -15,7 +15,7 @@ It’s a waste of the robot's battery!
 
 ## What It Flags
 
-LC026 reports EF Core async calls that can accept a `CancellationToken` but omit it or pass `default` while a usable token is available at the call site.
+LC026 reports EF Core async calls that can accept a `CancellationToken` but omit it or pass `default` while a usable token is available at the call site. It checks methods in `Microsoft.EntityFrameworkCore` and `System.Data.Entity` or their child namespaces. Names such as `System.Data.EntityTools` are outside that scope.
 
 ```csharp
 public async Task<List<User>> GetUsers(CancellationToken ct)

@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
@@ -258,7 +259,7 @@ public sealed partial class EntityMissingPrimaryKeyAnalyzer
     private static bool IsModelConfigurationBuilderType(ITypeSymbol type)
     {
         if (type is INamedTypeSymbol { Name: "ModelBuilder" } namedType &&
-            namedType.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+            namedType.ContainingNamespace.IsEfCoreRoot())
         {
             return true;
         }

@@ -92,7 +92,7 @@ internal sealed partial class TrackedDeletePipelineEvidence
         {
             if (current.SpecialType == SpecialType.System_Object ||
                 (current.Name == "DbContext" &&
-                 current.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore"))
+                 current.ContainingNamespace.IsEfCoreRoot()))
             {
                 return false;
             }

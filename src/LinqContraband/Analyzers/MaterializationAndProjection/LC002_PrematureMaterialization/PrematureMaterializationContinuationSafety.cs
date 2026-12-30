@@ -35,7 +35,7 @@ public sealed partial class PrematureMaterializationAnalyzer
         return parameterType.TypeKind == TypeKind.Delegate ||
                parameterType.DelegateInvokeMethod != null ||
                (parameterType.Name == "Expression" &&
-                parameterType.ContainingNamespace?.ToString() == "System.Linq.Expressions");
+                parameterType.ContainingNamespace.IsLinqExpressions());
     }
 
     private static bool IsProviderSafeLambdaBody(IOperation body)

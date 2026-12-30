@@ -149,7 +149,7 @@ public sealed partial class EmptyQueryAggregateAnalyzer : DiagnosticAnalyzer
     {
         elementType = null!;
         if (type is INamedTypeSymbol { Name: "IQueryable", TypeArguments.Length: 1 } named &&
-            named.ContainingNamespace?.ToDisplayString() == "System.Linq")
+            named.ContainingNamespace.IsSystemLinq())
         {
             elementType = named.TypeArguments[0];
             return true;
@@ -190,7 +190,7 @@ public sealed partial class EmptyQueryAggregateAnalyzer : DiagnosticAnalyzer
                 {
                     Name: "Expression"
                 } converted &&
-                converted.ContainingNamespace?.ToDisplayString() == "System.Linq.Expressions")
+                converted.ContainingNamespace.IsLinqExpressions())
             {
                 return true;
             }

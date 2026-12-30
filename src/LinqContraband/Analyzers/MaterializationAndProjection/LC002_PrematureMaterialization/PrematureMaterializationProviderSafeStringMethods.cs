@@ -1,3 +1,4 @@
+using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 
 namespace LinqContraband.Analyzers.LC002_PrematureMaterialization;
@@ -25,7 +26,7 @@ public sealed partial class PrematureMaterializationAnalyzer
         foreach (var parameter in method.Parameters)
         {
             if (parameter.Type.Name == "StringComparison" &&
-                parameter.Type.ContainingNamespace?.ToString() == "System")
+                parameter.Type.ContainingNamespace.IsSystemRoot())
             {
                 return true;
             }

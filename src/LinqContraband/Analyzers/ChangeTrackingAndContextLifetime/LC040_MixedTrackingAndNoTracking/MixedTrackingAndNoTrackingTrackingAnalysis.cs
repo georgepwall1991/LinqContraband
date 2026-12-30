@@ -69,7 +69,7 @@ public sealed partial class MixedTrackingAndNoTrackingAnalyzer
         private static bool IsEfCoreTrackingMethod(IMethodSymbol method)
         {
             return method.ContainingType?.Name == "EntityFrameworkQueryableExtensions" &&
-                   method.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore";
+                   method.ContainingNamespace.IsEfCoreRoot();
         }
     }
 }
