@@ -19,6 +19,14 @@ The default run restores locked packages, builds the isolated driver and Blood l
 
 Each run creates a directory under `artifacts/validation/` with a replay command, `summary.md`, `results.json`, logs and, when the audit and runtime checks complete, `review.csv`. Full runs also save TRX results. Independent steps continue after failures. A failed check returns a nonzero exit code. Pass a new directory name to `--output` to choose the destination. Use `--no-restore` to skip initial restores after setup. The sample verifier still restores its temporary copy.
 
+Use `--runs` to repeat the generated checks with distinct seeds in one process. For example, to run ten seeds on each EF target, use
+
+```sh
+python3 tools/BloodRowLimit/validate.py --mode explore --runs 10 --chains 160 --rounds 2
+```
+
+The runner builds once, then runs the sample and workload probes for each seed. Fixed controls within those probes are included every time. Review and full mode run the other checks once. The first seed is random unless supplied. Each subsequent seed advances by 104729 modulo 2147483548. The report records every seed in `results.json` and names the logs by seed. A failed probe leaves the remaining runs enabled and makes the final exit code nonzero. To replay one failure, keep the same chain count and rounds and pass its log's seed with `--runs 1`. Runs are bounded to 1–1000. No background service is installed.
+
 For shorter iterations, run either command below. Omit the seed to explore new combinations. Reproduce with the same checkout and SDK.
 
 ```sh

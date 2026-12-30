@@ -33,6 +33,7 @@ def options():
     parser.add_argument("--mode", choices=["full", "review", "explore"], default="full",
                         help="full includes all framework tests, review skips the matrix, explore runs generated probes only")
     parser.add_argument("--seed", type=int, default=random.randrange(1 << 30))
+    parser.add_argument("--runs", type=int, default=1, help="number of distinct seeds, sharing setup and fixed checks")
     parser.add_argument("--rounds", type=int, default=2, help="mixed Roslyn mutation rounds per EF target")
     parser.add_argument("--chains", type=int, default=64, help="generated LINQ chains per EF target")
     parser.add_argument("--no-restore", action="store_true", help="reuse already restored packages")
@@ -40,6 +41,8 @@ def options():
     args = parser.parse_args()
     if not (0 <= args.rounds <= 100 and 0 <= args.chains <= 1000 and 0 <= args.seed < 2**31 - 100):
         parser.error("Use 0–100 rounds, 0–1000 chains and a nonnegative 31-bit seed below 2147483548")
+    if not 1 <= args.runs <= 1000:
+        parser.error("Use 1–1000 runs")
     return args
 
 
@@ -63,17 +66,19 @@ class Run:
         self.dir = (args.output or ROOT / "artifacts/validation" /
                     f"{time.strftime('%Y%m%d-%H%M%S')}-{args.seed}").resolve()
         self.dir.mkdir(parents=True, exist_ok=False)
+        # Each sample round consumes the next seed. Space runs to avoid overlapping rounds.
+        self.seeds = [(args.seed + i * 104729) % (2**31 - 100) for i in range(args.runs)]
         self.results = []
         self.rows = []
         self.replay = shlex.join(["python3", "tools/BloodRowLimit/validate.py", "--mode", args.mode,
-                                  "--seed", str(args.seed), "--rounds", str(args.rounds), "--chains", str(args.chains)])
+                                  "--seed", str(args.seed), "--runs", str(args.runs), "--rounds", str(args.rounds), "--chains", str(args.chains)])
         if args.no_restore:
             self.replay += " --no-restore"
         print(self.dir, self.replay, sep="\n", flush=True)
         self.save("running")
 
     def save(self, status):
-        data = {"status": status, "seed": self.args.seed, "replay": self.replay, "steps": self.results}
+        data = {"status": status, "seed": self.args.seed, "seeds": self.seeds, "replay": self.replay, "steps": self.results}
         (self.dir / "results.json").write_text(json.dumps(data, indent=2) + "\n")
         lines = ["# Analyzer validation", "", f"Status **{status}**", "", f"Replay from the repository root with `{self.replay}`.", ""]
         if self.rows:
@@ -159,8 +164,10 @@ class Run:
             def check(key, *args, validate=None):
                 return self.step(tfm + "-" + key, ["dotnet", dll, "--" + key, *args], HERE, validate)
             if native:
-                check("samples", self.args.rounds, self.args.seed)
-                check("workloads", self.args.chains, self.args.seed)
+                for seed in self.seeds:
+                    for key, size in (("samples", self.args.rounds), ("workloads", self.args.chains)):
+                        name = f"{tfm}-{key}" if len(self.seeds) == 1 else f"{tfm}-{key}-{seed}"
+                        self.step(name, ["dotnet", dll, "--" + key, size, seed], HERE)
             if self.args.mode == "explore":
                 continue
             check("controls")
