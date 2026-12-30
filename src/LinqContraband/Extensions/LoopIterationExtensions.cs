@@ -290,10 +290,10 @@ public static partial class AnalysisExtensions
         return node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax;
     }
 
-    // Follow only operators that cannot add elements. In particular, a Take
-    // before Append, Concat or SelectMany does not cap the resulting sequence.
+    // Walk backwards. After one addition the input must be provably empty.
     private static bool IsSingleItemLinqSequence(IOperation sequence)
     {
+        int remaining = 1;
         while (sequence is IInvocationOperation call)
         {
             var method = call.TargetMethod.ReducedFrom ?? call.TargetMethod;
@@ -306,12 +306,18 @@ public static partial class AnalysisExtensions
 
             if (method.Name == "Empty")
                 return true;
-            if (method.Name is "Take" or "Range" or "Repeat")
+            if (method.Name is "Append" or "Prepend")
+            {
+                if (remaining == 0)
+                    return false;
+                remaining--;
+            }
+            else if (method.Name is "Take" or "Range" or "Repeat")
             {
                 foreach (var argument in call.Arguments)
                 {
                     if (argument.Parameter?.Name == "count" &&
-                        argument.Value.ConstantValue is { HasValue: true, Value: int count } && count <= 1)
+                        argument.Value.ConstantValue is { HasValue: true, Value: int count } && count <= remaining)
                         return true;
                 }
                 if (method.Name != "Take")

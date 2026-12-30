@@ -151,6 +151,7 @@ namespace Lookalike
             }
         }")]
     [InlineData(@"foreach (var id in ids.Take(1)) { db.SaveChanges(); }")]
+    [InlineData(@"foreach (var id in ids.Take(0).Prepend(5)) { db.SaveChanges(); }")]
     [InlineData(@"foreach (var id in ids.Take(1).Select(x => x)) { await db.SaveChangesAsync(); }")]
     [InlineData(@"foreach (var id in Enumerable.Range(count: 1, start: 3)) { db.SaveChanges(); }")]
     [InlineData(@"foreach (var id in Enumerable.Empty<int>()) { db.SaveChanges(); }")]
