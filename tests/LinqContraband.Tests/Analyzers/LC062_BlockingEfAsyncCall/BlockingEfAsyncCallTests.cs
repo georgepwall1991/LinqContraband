@@ -150,6 +150,7 @@ class Program
         @"var transaction = {|#0:db.Database.BeginTransactionAsync(ct).Result|};",
         // A zero-timeout poll is not reported and does not prove the task complete.
         @"var task = db.Users.ToListAsync(); var polled = task.Wait(0); var users = {|#0:task.Result|};",
+        @"var task = db.Users.ToListAsync(); var polled = task.Wait(new TimeSpan(9999)); var users = {|#0:task.Result|};",
         @"var created = {|#0:db.Database.EnsureCreatedAsync().Result|};",
         @"var rows = {|#0:db.Database.ExecuteSqlRawAsync(""DELETE FROM Users"", ct).Result|};",
         @"var rows = {|#0:db.Database.ExecuteSqlRawAsync(""DELETE FROM Users WHERE Id = {0}"", id).Result|};",
@@ -210,6 +211,10 @@ class Program
     [InlineData(@"var done = db.SaveChangesAsync().Wait(TimeSpan.FromMilliseconds(0));")]
     [InlineData(@"var done = db.SaveChangesAsync().Wait(TimeSpan.FromSeconds(0));")]
     [InlineData(@"var done = db.SaveChangesAsync().Wait(TimeSpan.FromTicks(0));")]
+    [InlineData(@"var done = db.SaveChangesAsync().Wait(new TimeSpan(1));")]
+    [InlineData(@"var done = db.SaveChangesAsync().Wait(new TimeSpan(-9999));")]
+    [InlineData(@"var done = db.SaveChangesAsync().Wait(TimeSpan.FromTicks(9999));")]
+    [InlineData(@"const long Ticks = 10; var done = db.SaveChangesAsync().Wait(TimeSpan.FromTicks(Ticks));")]
     public async Task ZeroTimeoutWait_OnlyPolls_DoesNotReport(string body)
     {
         await VerifyCS.VerifyAnalyzerAsync(Wrap(body));
@@ -218,7 +223,9 @@ class Program
     [Theory]
     [InlineData(@"var done = {|#0:db.SaveChangesAsync().Wait(1)|};")]
     [InlineData(@"var done = {|#0:db.SaveChangesAsync().Wait(TimeSpan.FromMilliseconds(1))|};")]
-    [InlineData(@"var done = {|#0:db.SaveChangesAsync().Wait(new TimeSpan(1))|};")]
+    [InlineData(@"var done = {|#0:db.SaveChangesAsync().Wait(new TimeSpan(10000))|};")]
+    [InlineData(@"var done = {|#0:db.SaveChangesAsync().Wait(TimeSpan.FromTicks(-10000))|};")]
+    [InlineData(@"var done = {|#0:db.SaveChangesAsync().Wait(TimeSpan.FromTicks(10000))|};")]
     [InlineData(@"var done = {|#0:db.SaveChangesAsync().Wait(TimeSpan.FromSeconds(0.5))|};")]
     public async Task NonZeroTimeoutWait_Reports(string body)
     {
@@ -241,6 +248,7 @@ class Program
     [InlineData(@"var task = db.Users.ToListAsync(); var ready = id > 0; List<User> users = null; if (ready && task.Wait(0)) users = task.Result;")]
     [InlineData(@"var task = db.Users.ToListAsync(); var ready = id > 0; List<User> users = null; if (task.Wait(0) && ready) users = task.Result;")]
     [InlineData(@"var task = db.Users.ToListAsync(); var any = task.Wait(TimeSpan.FromMilliseconds(0)) && task.Result.Count > 0;")]
+    [InlineData(@"var task = db.Users.ToListAsync(); var users = task.Wait(TimeSpan.FromTicks(1)) ? task.Result : null;")]
     public async Task ResultGuardedByAPollOrCompletionCheck_DoesNotReport(string body)
     {
         await VerifyCS.VerifyAnalyzerAsync(Wrap(body));

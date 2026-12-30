@@ -1,5 +1,7 @@
 # Analyzer Health
 
+LC057 and LC060 were checked against 57 EF Core terminal calls. LC062 was checked against 18 TimeSpan waits. See `tools/BloodRowLimit` for the executable Blood models. Scores are unchanged.
+
 LC003, LC005, LC015, LC050 and LC056 now agree with all 241 Blood and EF Core probes in `tools/BloodRowLimit`. Comparing equivalent sample spellings also exposed an LC011 false positive on escaped fluent configuration names. Scores are unchanged.
 
 Reviewed 2026-12-30 for LC031. The managed SQL scanner now checks full LIMIT counts and handles parenthesized counts. The 21 new regression cases bring LC031 to 178 tests and the net10.0 suite to 7,094. Scores are unchanged.

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- LC057 honors scalar DefaultIfEmpty and reports empty aggregate risks when a filter invalidates an earlier row check.
+- LC060 detects EF async calls on more LINQ to Objects sequences, including Empty, Range, Repeat and Append. It allocates the set used to track local variables only when following a local.
+- LC062 recognizes sub-millisecond tick constants as polls and still reports an unguarded Result after the poll.
+
 - LC003 suggests negated Any for `Count() < 1` and `Count() <= 0`, including reversed and async comparisons. Its fixer handles escaped method names.
 - LC005 follows overwritten EF sorts through intermediate calls. LC050 recognizes sorts discarded by Distinct through Reverse and redundant AsQueryable. LC015 requires a new ordering after set operations before paging.
 - LC056 follows same-type casts over stored procedures and recognizes comments next to EXEC or EXECUTE without allocating a keyword array.
