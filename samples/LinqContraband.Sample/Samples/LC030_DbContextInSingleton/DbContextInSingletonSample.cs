@@ -1,5 +1,6 @@
 using LinqContraband.Sample.Data;
 
+#if !NET11_0_OR_GREATER
 namespace Microsoft.Extensions.Hosting
 {
     public interface IHostedService
@@ -8,6 +9,7 @@ namespace Microsoft.Extensions.Hosting
         Task StopAsync(CancellationToken cancellationToken);
     }
 }
+#endif
 
 namespace LinqContraband.Sample.Samples.LC030_DbContextInSingleton
 {
