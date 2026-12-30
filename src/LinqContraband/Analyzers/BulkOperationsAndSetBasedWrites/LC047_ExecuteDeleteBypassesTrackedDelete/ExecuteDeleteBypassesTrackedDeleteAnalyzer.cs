@@ -38,26 +38,18 @@ public sealed partial class ExecuteDeleteBypassesTrackedDeleteAnalyzer : Diagnos
         Description,
         helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC047_ExecuteDeleteBypassesTrackedDelete.html");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {
         context.EnableConcurrentExecution();
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
-        context.RegisterCompilationStartAction(InitializeCompilation);
+        context.RegisterOperationAction(AnalyzeInvocation, OperationKind.Invocation);
     }
 
-    private static void InitializeCompilation(CompilationStartAnalysisContext context)
-    {
-        var evidence = TrackedDeletePipelineEvidence.Get(context.Compilation, context.CancellationToken);
-        context.RegisterOperationAction(
-            operationContext => AnalyzeInvocation(operationContext, evidence),
-            OperationKind.Invocation);
-    }
-
-    private static void AnalyzeInvocation(
-        OperationAnalysisContext context,
-        TrackedDeletePipelineEvidence evidence)
+    private static void AnalyzeInvocation(OperationAnalysisContext context)
     {
         var invocation = (IInvocationOperation)context.Operation;
         if (!IsEntityFrameworkExecuteDelete(invocation.TargetMethod))
@@ -66,6 +58,7 @@ public sealed partial class ExecuteDeleteBypassesTrackedDeleteAnalyzer : Diagnos
         if (!TryResolveDeleteTarget(invocation, context.CancellationToken, out var entityType, out var contextType))
             return;
 
+        var evidence = TrackedDeletePipelineEvidence.Get(context.Compilation, context.CancellationToken);
         if (!evidence.IsCovered(contextType, entityType))
             return;
 

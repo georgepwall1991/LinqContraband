@@ -4,7 +4,7 @@ var sourceSampleProjectPath = Path.Combine(sourceSampleProjectDirectory, "LinqCo
 var sourceSampleManifestPath = Path.Combine(sourceSampleProjectDirectory, "sample-diagnostics.json");
 
 var options = ParseArgs(args);
-var frameworks = options.Frameworks.Count == 0 ? new[] { "net8.0", "net9.0", "net10.0" } : options.Frameworks.ToArray();
+var frameworks = options.Frameworks.Count == 0 ? new[] { "net8.0", "net9.0", "net10.0", "net11.0" } : options.Frameworks.ToArray();
 
 if (!File.Exists(sourceSampleProjectPath))
 {
@@ -63,19 +63,22 @@ try
             observedByPath.TryGetValue(expectedGroup.DiagnosticPath, out var observedIds);
             observedIds ??= Array.Empty<string>();
 
-            var missingIds = expectedGroup.ExpectedRuleIds.Except(observedIds, StringComparer.Ordinal).ToArray();
-            var unexpectedIds = observedIds.Except(expectedGroup.ExpectedRuleIds, StringComparer.Ordinal).ToArray();
+            // The net11 sample uses EF Core 11. LC051 yields to its built-in EF1004.
+            var expectedIds = expectedGroup.ExpectedRuleIds
+                .Select(id => framework == "net11.0" && id == "LC051" ? "EF1004" : id).ToArray();
+            var missingIds = expectedIds.Except(observedIds, StringComparer.Ordinal).ToArray();
+            var unexpectedIds = observedIds.Except(expectedIds, StringComparer.Ordinal).ToArray();
 
             if (missingIds.Length > 0)
             {
                 failures.Add(
-                    $"{expectedGroup.DiagnosticPath} missing expected diagnostics [{string.Join(", ", missingIds)}]; expected: {string.Join(", ", expectedGroup.ExpectedRuleIds)}; observed: {(observedIds.Length == 0 ? "<none>" : string.Join(", ", observedIds))}; samples: {string.Join(", ", expectedGroup.SamplePaths)}");
+                    $"{expectedGroup.DiagnosticPath} missing expected diagnostics [{string.Join(", ", missingIds)}]; expected: {string.Join(", ", expectedIds)}; observed: {(observedIds.Length == 0 ? "<none>" : string.Join(", ", observedIds))}; samples: {string.Join(", ", expectedGroup.SamplePaths)}");
             }
 
             if (unexpectedIds.Length > 0)
             {
                 failures.Add(
-                    $"{expectedGroup.DiagnosticPath} reported unexpected diagnostics [{string.Join(", ", unexpectedIds)}]; expected: {string.Join(", ", expectedGroup.ExpectedRuleIds)}; observed: {string.Join(", ", observedIds)}; samples: {string.Join(", ", expectedGroup.SamplePaths)}");
+                    $"{expectedGroup.DiagnosticPath} reported unexpected diagnostics [{string.Join(", ", unexpectedIds)}]; expected: {string.Join(", ", expectedIds)}; observed: {string.Join(", ", observedIds)}; samples: {string.Join(", ", expectedGroup.SamplePaths)}");
             }
         }
 

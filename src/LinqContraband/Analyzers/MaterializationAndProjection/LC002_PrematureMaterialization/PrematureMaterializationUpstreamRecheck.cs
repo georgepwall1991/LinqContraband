@@ -116,7 +116,7 @@ public sealed partial class PrematureMaterializationAnalyzer
     {
         return method.Name == "Where" &&
                method.ContainingType.Name == "Queryable" &&
-               method.ContainingNamespace?.ToString() == "System.Linq";
+               method.ContainingNamespace.IsSystemLinq();
     }
 
     private static ITypeSymbol? GetQueryableElementType(ITypeSymbol? type)
@@ -137,7 +137,7 @@ public sealed partial class PrematureMaterializationAnalyzer
     {
         return type.Name == "IQueryable" &&
                type.TypeArguments.Length == 1 &&
-               type.ContainingNamespace?.ToString() == "System.Linq";
+               type.ContainingNamespace.IsSystemLinq();
     }
 
     private static bool TryGetSinglePredicate(

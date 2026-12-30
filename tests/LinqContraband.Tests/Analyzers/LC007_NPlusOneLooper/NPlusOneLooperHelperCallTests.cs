@@ -9,7 +9,7 @@ namespace LinqContraband.Tests.Analyzers.LC007_NPlusOneLooper;
 
 /// <summary>
 /// The most common hidden N+1 is a loop that calls a helper in the same project which runs the query. LC007 reads
-/// source helpers up to three calls deep and reports the call in the loop, but stays quiet on cache factories,
+/// source helpers up to four calls deep and reports the call in the loop, but stays quiet on cache factories,
 /// memoized helpers, metadata-only helpers, query builders and drain loops. Interface and virtual calls are covered
 /// by the dispatch tests.
 /// </summary>
@@ -129,14 +129,14 @@ class Program
     }
 
     [Fact]
-    public async Task HelperCall_FourLevelsDeep_IsQuiet()
+    public async Task HelperCall_FourLevelsDeep_Reports()
     {
         var test = HelperProgram(@"
     void Run(int[] ids)
     {
         foreach (var id in ids)
         {
-            var four = Level1(id);
+            var four = {|#0:Level1(id)|};
         }
     }
 
@@ -145,6 +145,185 @@ class Program
     private int Level3(int id) => Level4(id);
     private int Level4(int id) => _db.Users.Count(u => u.Id == id);");
 
+        await VerifyCS.VerifyAnalyzerAsync(test, HelperCall(0, "Level1", "Count"));
+    }
+
+    [Fact]
+    public async Task HelperCall_FiveLevelsDeep_IsQuiet()
+    {
+        var test = HelperProgram(@"
+    void Run(int[] ids)
+    {
+        foreach (var id in ids) _ = A(id);
+    }
+    int A(int id) => B(id);
+    int B(int id) => C(id);
+    int C(int id) => D(id);
+    int D(int id) => E(id);
+    int E(int id) => _db.Users.Count(u => u.Id == id);");
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task IteratorArguments_BindAtTheCallSite()
+    {
+        var test = HelperProgram(@"
+    void Run(List<int> ids)
+    {
+        {|#0:Each(ids, id => _db.Users.Find(id))|};
+        Each(ids, id => Console.WriteLine(id));
+        {|#1:CountAll(_db.Users, ids)|};
+        CountAll(ids.Select(id => new User()).AsQueryable(), ids);
+        Once(id => _db.Users.Find(id));
+    }
+    void Each<T>(IEnumerable<T> items, Action<T> apply)
+    {
+        foreach (var item in items) apply(item);
+    }
+    void Once(Action<int> apply) => apply(1);
+    void CountAll(IQueryable<User> users, List<int> ids)
+    {
+        foreach (var id in ids) _ = users.Count(u => u.Id == id);
+    }");
+        await VerifyCS.VerifyAnalyzerAsync(test, HelperCall(0, "Each", "Find"), HelperCall(1, "CountAll", "Count"));
+    }
+
+    [Fact]
+    public async Task DelegateInvocation_ReassignedLocalIsAmbiguous()
+    {
+        var test = HelperProgram(@"
+    void Run(int[] ids)
+    {
+        Func<int, User> lookup = id => _db.Users.Find(id);
+        Func<int, User> changed = id => _db.Users.Find(id);
+        changed = id => new User();
+        foreach (var id in ids)
+        {
+            _ = {|#0:lookup(id)|};
+            _ = changed(id);
+        }
+    }");
+
+        await VerifyCS.VerifyAnalyzerAsync(test, VerifyCS.Diagnostic("LC007").WithLocation(0).WithArguments("Find"));
+    }
+
+    [Fact]
+    public async Task Memoization_ByUniqueEntityKeyStillQueriesEveryRow()
+    {
+        var test = HelperProgram(@"
+    void Run(List<User> items)
+    {
+        var cache = new Dictionary<int, User>();
+        foreach (var row in items)
+        {
+            if (!cache.TryGetValue(row.Id, out var user))
+            {
+                user = {|#0:_db.Users.Find(row.Id)|};
+                cache[row.Id] = user;
+            }
+        }
+    }");
+        await VerifyCS.VerifyAnalyzerAsync(test, VerifyCS.Diagnostic("LC007").WithLocation(0).WithArguments("Find"));
+    }
+
+    [Fact]
+    public async Task IteratorArguments_ReplacedParametersDoNotDescribeTheCallersQuery()
+    {
+        var test = HelperProgram(@"
+    void Run(List<int> ids)
+    {
+        Each(ids, id => _db.Users.Find(id));
+        CountAll(_db.Users, ids);
+    }
+    void Each(List<int> items, Action<int> apply)
+    {
+        apply = Console.WriteLine;
+        foreach (var item in items) apply(item);
+    }
+    void CountAll(IQueryable<User> users, List<int> ids)
+    {
+        users = new List<User>().AsQueryable();
+        foreach (var id in ids) _ = users.Count(u => u.Id == id);
+    }");
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
+    public async Task Memoization_RequiresSameDictionaryKeyAndNoInvalidation()
+    {
+        var test = HelperProgram(@"
+    void Run(List<User> items)
+    {
+        var cache = new Dictionary<int, User>();
+        foreach (var row in items)
+        {
+            if (!cache.TryGetValue(row.ParentId, out var user))
+            {
+                user = _db.Users.Find(row.ParentId);
+                cache[row.ParentId] = user;
+            }
+        }
+        foreach (var row in items)
+        {
+            cache.Clear();
+            if (!cache.TryGetValue(row.ParentId, out var user))
+            {
+                user = {|#0:_db.Users.Find(row.ParentId)|};
+                cache[row.ParentId] = user;
+            }
+        }
+        foreach (var row in items)
+        {
+            if (!cache.TryGetValue(row.ParentId, out var user))
+            {
+                user = {|#1:_db.Users.Find(row.ParentId)|};
+                cache[row.Id] = user;
+            }
+        }
+    }");
+        await VerifyCS.VerifyAnalyzerAsync(test,
+            VerifyCS.Diagnostic("LC007").WithLocation(0).WithArguments("Find"),
+            VerifyCS.Diagnostic("LC007").WithLocation(1).WithArguments("Find"));
+    }
+
+    [Fact]
+    public async Task IncludedFind_RequiresTheSameContextAndConventionalForeignKey()
+    {
+        var test = HelperProgram(@"
+    void Run(MyDbContext db, MyDbContext other)
+    {
+        var rows = db.Users.Include(u => u.Profile).ToList();
+        foreach (var row in rows)
+        {
+            var profile = db.Profiles.Find(row.ProfileId);
+        }
+        var more = db.Users.Include(u => u.Profile).ToList();
+        foreach (var row in more)
+        {
+            var profile = {|#0:other.Profiles.Find(row.ProfileId)|};
+        }
+        var last = db.Users.Include(u => u.Profile).ToList();
+        foreach (var row in last)
+        {
+            var profile = {|#1:db.Profiles.Find(row.Id)|};
+        }
+    }").Replace("public int ParentId", "public int ProfileId { get; set; } public int ParentId")
+       .Replace("public IQueryable<User> AmbiguousUsers", "public Microsoft.EntityFrameworkCore.DbSet<Profile> Profiles { get; set; } public IQueryable<User> AmbiguousUsers");
+        await VerifyCS.VerifyAnalyzerAsync(test,
+            VerifyCS.Diagnostic("LC007").WithLocation(0).WithArguments("Find"),
+            VerifyCS.Diagnostic("LC007").WithLocation(1).WithArguments("Find"));
+    }
+
+    [Fact]
+    public async Task IteratorArguments_MemoryOnly_IsQuiet()
+    {
+        var test = HelperProgram(@"
+    void Run(List<int> ids) => Each(ids, id => Console.WriteLine(id));
+    void Each(List<int> items, Action<int> f)
+    {
+        foreach (var item in items) f(item);
+    }");
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 

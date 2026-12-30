@@ -70,7 +70,9 @@ public sealed class UncachedCompiledQueryAnalyzer : DiagnosticAnalyzer
         "Microsoft.VisualStudio.Threading.AsyncLazy`1",
         "Nito.AsyncEx.AsyncLazy`1");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {
@@ -99,7 +101,7 @@ public sealed class UncachedCompiledQueryAnalyzer : DiagnosticAnalyzer
     {
         return method.Name is "CompileQuery" or "CompileAsyncQuery" &&
                method.ContainingType is { Name: "EF", IsStatic: true } type &&
-               type.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore";
+               type.ContainingNamespace.IsEfCoreRoot();
     }
 
     private static bool CompilesOnEveryCall(InvocationExpressionSyntax compile, SemanticModel semanticModel)

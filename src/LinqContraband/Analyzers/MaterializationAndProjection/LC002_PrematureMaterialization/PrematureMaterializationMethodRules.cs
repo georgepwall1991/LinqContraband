@@ -1,3 +1,4 @@
+using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 
 namespace LinqContraband.Analyzers.LC002_PrematureMaterialization;
@@ -39,7 +40,7 @@ public sealed partial class PrematureMaterializationAnalyzer
 
         var lastParameterType = method.Parameters[method.Parameters.Length - 1].Type;
         return lastParameterType.Name is "IEqualityComparer" or "IComparer" &&
-               lastParameterType.ContainingNamespace?.ToString() == "System.Collections.Generic";
+               lastParameterType.ContainingNamespace.IsGenericCollections();
     }
 
     private static bool HasUnsupportedIndexAwareLambda(IMethodSymbol method)

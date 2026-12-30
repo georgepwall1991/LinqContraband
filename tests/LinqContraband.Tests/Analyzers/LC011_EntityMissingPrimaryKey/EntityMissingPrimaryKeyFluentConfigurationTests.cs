@@ -58,16 +58,18 @@ public partial class EntityMissingPrimaryKeyEdgeCasesTests
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
-    [Fact]
-    public async Task TestInnocent_BuilderVariableHasKey_ShouldNotTrigger()
+    [Theory]
+    [InlineData("")]
+    [InlineData("@")]
+    public async Task TestInnocent_BuilderVariableHasKey_ShouldNotTrigger(string escape)
     {
         var test = Usings + SemanticMockAttributes + @"
         public DbSet<VariableConfiguredEntity> VariableConfiguredEntities { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
-            var entity = modelBuilder.Entity<VariableConfiguredEntity>();
-            entity.HasKey(e => e.Code);
+            var entity = modelBuilder." + escape + @"Entity<VariableConfiguredEntity>();
+            entity." + escape + @"HasKey(e => e.Code);
         }
     }
 

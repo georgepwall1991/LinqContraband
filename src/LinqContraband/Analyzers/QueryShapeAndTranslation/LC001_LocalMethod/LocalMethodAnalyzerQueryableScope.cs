@@ -24,7 +24,7 @@ public sealed partial class LocalMethodAnalyzer
              wrapper = wrapper.Parent)
         {
             if (wrapper.Type is INamedTypeSymbol { Name: "Expression", Arity: 1 } expression &&
-                expression.ContainingNamespace?.ToDisplayString() == "System.Linq.Expressions")
+                expression.ContainingNamespace.IsLinqExpressions())
                 return true;
         }
 

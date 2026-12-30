@@ -137,6 +137,8 @@ public sealed partial class MissingIncludeAnalyzer
             return false;
         }
 
+        // Walking from Load toward the set, the first tracking switch wins.
+        var trackingDecided = false;
         var source = GetQuerySource(load)?.UnwrapConversions();
         while (
             source is IInvocationOperation step
@@ -145,6 +147,8 @@ public sealed partial class MissingIncludeAnalyzer
                 is "Include"
                     or "ThenInclude"
                     or "AsTracking"
+                    or "AsNoTracking"
+                    or "AsNoTrackingWithIdentityResolution"
                     or "AsSplitQuery"
                     or "AsSingleQuery"
                     or "OrderBy"
@@ -155,6 +159,13 @@ public sealed partial class MissingIncludeAnalyzer
                     or "TagWithCallSite"
         )
         {
+            if (TrackingSwitch(step) is bool tracks)
+            {
+                if (!IsExactShapePreservingQueryStep(step) || (!trackingDecided && !tracks))
+                    return false;
+                trackingDecided = true;
+            }
+
             source = GetQuerySource(step)?.UnwrapConversions();
         }
 

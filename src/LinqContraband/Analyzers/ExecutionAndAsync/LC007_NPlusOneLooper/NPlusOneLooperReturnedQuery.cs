@@ -1,4 +1,5 @@
 using System.Threading;
+using LinqContraband.CrossProject;
 using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -17,16 +18,45 @@ internal static partial class NPlusOneLooperAnalysis
 {
     internal const int MaxReturnedQueryDepth = 2;
 
+    internal static bool ExportsEfQuery(IMethodSymbol method, NPlusOneLooperHelperCache cache, CancellationToken token)
+        => IsQueryType(method.ReturnType) && MemberReturnsEfQuery(method, MaxReturnedQueryDepth, cache, token);
+
+    // In a scan, join the terminal here to the query factory in the other project.
+    // Only provider-preserving steps may separate them.
+    internal static bool TryGetExternalFactory(
+        IInvocationOperation terminal, NPlusOneLooperHelperCache cache, CancellationToken token,
+        out CrossProjectCallee factory)
+    {
+        factory = default;
+        if (!ImmediateQueryExecutionMethods.Contains(terminal.TargetMethod.Name) ||
+            !IsLinqOrEfCoreMethod(terminal.TargetMethod))
+            return false;
+
+        var current = terminal.GetInvocationReceiver();
+        while (current is IInvocationOperation step && IsQueryType(step.Type))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!IsLinqOrEfCoreMethod(step.TargetMethod))
+                return TryGetCrossProjectCallee(step, cache, token, out factory);
+            if (IsAsQueryableInvocation(step) || IsClientBoundaryInvocation(step))
+                return false;
+            current = step.GetInvocationReceiver();
+        }
+        return false;
+    }
+
     private static bool ReturnsEfQuery(IInvocationOperation invocation, int depth, CancellationToken cancellationToken)
     {
         var method = invocation.TargetMethod;
         if (depth <= 0 ||
             invocation.SemanticModel == null ||
-            !IsQueryType(method.ReturnType) ||
-            (method.ReducedFrom ?? method).OriginalDefinition.DeclaringSyntaxReferences.Length == 0)
+            !IsQueryType(method.ReturnType))
         {
             return false;
         }
+
+        if (!SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, invocation.SemanticModel.Compilation.Assembly))
+            return NPlusOneMetadata.Lookup(method, "F") == "1";
 
         var cache = NPlusOneLooperHelperCache.For(invocation.SemanticModel.Compilation);
         var targets = GetHelperTargets(invocation, cache, cancellationToken);

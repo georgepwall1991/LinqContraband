@@ -2,6 +2,8 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using LinqContraband.Extensions;
+using LinqContraband.Analyzers.LC007_NPlusOneLooper;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
@@ -10,6 +12,30 @@ namespace LinqContraband.Analyzers.LC045_MissingInclude;
 
 public sealed partial class MissingIncludeAnalyzer
 {
+    // Only follow a single directly returned materialization. A repository that performs
+    // fixup or populates navigations after materialization must stay opaque.
+    private static bool TryGetReturnedCollection(
+        IInvocationOperation call, MissingIncludeAnalysisContext context, out IOperation source)
+    {
+        source = null!;
+        var method = call.IsVirtual
+            ? NPlusOneLooperAnalysis.ConcreteImplementation(call, context.CancellationToken)
+            : call.TargetMethod;
+        if (method == null || method.DeclaringSyntaxReferences.Length != 1 ||
+            method.DeclaringSyntaxReferences[0].GetSyntax(context.CancellationToken)
+                is not MethodDeclarationSyntax { ExpressionBody.Expression: { } expression })
+            return false;
+
+        if (!context.Compilation.TryGetOwnedSemanticModel(expression.SyntaxTree, out var model) ||
+            model.GetOperation(expression, context.CancellationToken) is not IInvocationOperation terminal ||
+            !IsEntityMaterializer(terminal, out var many) || !many ||
+            GetQuerySource(terminal)?.UnwrapConversions() is not { } query)
+            return false;
+
+        source = query;
+        return true;
+    }
+
     private static void AnalyzeForEach(
         MissingIncludeAnalysisContext context,
         System.Collections.Concurrent.ConcurrentDictionary<
@@ -48,6 +74,11 @@ public sealed partial class MissingIncludeAnalyzer
             querySource = GetQuerySource(invocation)?.UnwrapConversions()!;
             if (querySource == null)
                 return;
+        }
+        else if (collection is IInvocationOperation repository &&
+                 TryGetReturnedCollection(repository, context, out var returned))
+        {
+            querySource = returned;
         }
         else if (forEach.Collection.Type.IsIQueryable())
         {

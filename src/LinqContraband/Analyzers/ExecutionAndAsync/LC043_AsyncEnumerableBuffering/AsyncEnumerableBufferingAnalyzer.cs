@@ -36,7 +36,9 @@ public sealed partial class AsyncEnumerableBufferingAnalyzer : DiagnosticAnalyze
         Description,
         helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC043_AsyncEnumerableBuffering.html");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {
@@ -147,7 +149,7 @@ public sealed partial class AsyncEnumerableBufferingAnalyzer : DiagnosticAnalyze
     private static bool IsAsyncEnumerableType(ITypeSymbol type)
     {
         return type.MetadataName == "IAsyncEnumerable`1" &&
-               type.ContainingNamespace?.ToString() == "System.Collections.Generic";
+               type.ContainingNamespace.IsGenericCollections();
     }
 
 }

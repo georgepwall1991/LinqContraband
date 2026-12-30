@@ -55,7 +55,8 @@ Checking `Any()` first also works, but costs a second round trip and can race wi
 - The value is a reference type such as `string`: the result is `null` for an empty set.
 - `Sum`, `Count` and other aggregates.
 - The source is not provably EF Core: an `IQueryable<T>` parameter, field or property, an interface or virtual repository method, or an in-memory `AsQueryable()`. A query passed in as a parameter is often checked by the caller.
-- The same method checks the query first: an earlier `Any`, `AnyAsync`, `Count`, `CountAsync`, `LongCount` or `LongCountAsync` call on a query that starts from the same local or expression, as in `if (!q.Any()) return;`, `q.Any() ? q.Max(...) : 0` or `var count = await q.CountAsync(); if (count == 0) return;`. The check is not inspected further: the rule prefers a missed report to a false one.
+- A value-type projection ends in `DefaultIfEmpty()`, which supplies a row even for an empty source. A later filter can discard that row.
+- The same method checks the query first: an earlier `Any`, `AnyAsync`, `Count`, `CountAsync`, `LongCount` or `LongCountAsync` call on a query that starts from the same local or expression, as in `if (!q.Any()) return;`, `q.Any() ? q.Max(...) : 0` or `var count = await q.CountAsync(); if (count == 0) return;`. A later `Where`, `Skip` or other operation that can remove rows can invalidate the check. For example, `q.Any()` does not establish that `q.Where(x => x.Active)` has rows. The rule does not prove that a check controls execution of the aggregate.
 - Aggregates inside a `GroupBy` projection (`g.Max(...)`): a group always has at least one row.
 - Aggregates inside another query's lambda, which EF Core translates as part of that query.
 - LINQ to Objects aggregates over materialized lists.

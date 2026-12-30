@@ -168,7 +168,7 @@ public sealed partial class MissingIncludeAnalyzer
         }
 
         var containingType = invocation.TargetMethod.ContainingType;
-        return containingType.ContainingNamespace.ToDisplayString() == "System.Threading.Tasks"
+        return containingType.ContainingNamespace.IsSystemTasks()
             && containingType.Name is "Task" or "ValueTask";
     }
 }

@@ -44,6 +44,8 @@ public sealed partial class AnyOverCountAnalyzer
             {
                 BinaryOperatorKind.GreaterThan => binaryOp.LeftOperand == countInvocation,
                 BinaryOperatorKind.LessThan => binaryOp.RightOperand == countInvocation,
+                BinaryOperatorKind.LessThanOrEqual => binaryOp.LeftOperand == countInvocation,
+                BinaryOperatorKind.GreaterThanOrEqual => binaryOp.RightOperand == countInvocation,
                 BinaryOperatorKind.NotEquals or BinaryOperatorKind.Equals => true,
                 _ => false
             };
@@ -53,6 +55,8 @@ public sealed partial class AnyOverCountAnalyzer
         {
             return binaryOp.OperatorKind switch
             {
+                BinaryOperatorKind.LessThan => binaryOp.LeftOperand == countInvocation,
+                BinaryOperatorKind.GreaterThan => binaryOp.RightOperand == countInvocation,
                 BinaryOperatorKind.GreaterThanOrEqual => binaryOp.LeftOperand == countInvocation,
                 BinaryOperatorKind.LessThanOrEqual => binaryOp.RightOperand == countInvocation,
                 _ => false

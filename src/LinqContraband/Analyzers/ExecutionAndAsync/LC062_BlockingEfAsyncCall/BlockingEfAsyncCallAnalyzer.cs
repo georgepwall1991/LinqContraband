@@ -42,7 +42,9 @@ public sealed partial class BlockingEfAsyncCallAnalyzer : DiagnosticAnalyzer
         Description,
         helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC062_BlockingEfAsyncCall.html");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {
@@ -111,7 +113,7 @@ public sealed partial class BlockingEfAsyncCallAnalyzer : DiagnosticAnalyzer
             if (value is IDefaultValueOperation ||
                 value is IObjectCreationOperation { Initializer: null, Type: { } created } creation &&
                 IsTimeSpan(created) &&
-                creation.Arguments.All(timeSpanArgument => IsConstantZero(timeSpanArgument.Value)))
+                (IsTickPoll(creation.Arguments) || creation.Arguments.All(a => IsConstantZero(a.Value))))
             {
                 return true;
             }
@@ -124,7 +126,8 @@ public sealed partial class BlockingEfAsyncCallAnalyzer : DiagnosticAnalyzer
                 factory.Name.StartsWith("From", System.StringComparison.Ordinal) &&
                 IsTimeSpan(factory.ContainingType) &&
                 fromCall.Arguments.Length > 0 &&
-                fromCall.Arguments.All(factoryArgument => IsConstantZero(factoryArgument.Value)))
+                ((factory.Name == "FromTicks" && IsTickPoll(fromCall.Arguments)) ||
+                 fromCall.Arguments.All(a => IsConstantZero(a.Value))))
             {
                 return true;
             }
@@ -132,6 +135,13 @@ public sealed partial class BlockingEfAsyncCallAnalyzer : DiagnosticAnalyzer
 
         return false;
     }
+
+    // Task.Wait(TimeSpan) truncates to whole milliseconds. Only the single
+    // long constructor and FromTicks take a tick count. Keep -1 ms (infinite).
+    private static bool IsTickPoll(ImmutableArray<IArgumentOperation> arguments) =>
+        arguments.Length == 1 &&
+        arguments[0].Value.ConstantValue is { HasValue: true, Value: long ticks } &&
+        ticks > -System.TimeSpan.TicksPerMillisecond && ticks < System.TimeSpan.TicksPerMillisecond;
 
     private static bool IsConstantZero(IOperation value)
     {
@@ -141,7 +151,7 @@ public sealed partial class BlockingEfAsyncCallAnalyzer : DiagnosticAnalyzer
 
     private static bool IsTimeSpan(ITypeSymbol type)
     {
-        return type is { Name: "TimeSpan" } && type.ContainingNamespace?.ToDisplayString() == "System";
+        return type is { Name: "TimeSpan" } && type.ContainingNamespace.IsSystemRoot();
     }
 
     private static void Report(OperationAnalysisContext context, IOperation site, IOperation taskExpression, string blockingText)
@@ -369,18 +379,18 @@ public sealed partial class BlockingEfAsyncCallAnalyzer : DiagnosticAnalyzer
     private static bool IsTask(INamedTypeSymbol? type)
     {
         return type is { Name: "Task" } &&
-               type.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
+               type.ContainingNamespace.IsSystemTasks();
     }
 
     private static bool IsGenericTaskLike(INamedTypeSymbol? type)
     {
         return type is { Name: "Task" or "ValueTask", Arity: 1 } &&
-               type.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
+               type.ContainingNamespace.IsSystemTasks();
     }
 
     internal static bool IsTaskLike(ITypeSymbol? type)
     {
         return type is INamedTypeSymbol { Name: "Task" or "ValueTask" } named &&
-               named.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
+               named.ContainingNamespace.IsSystemTasks();
     }
 }

@@ -36,7 +36,9 @@ public sealed partial class UnboundedQueryMaterializationAnalyzer : DiagnosticAn
         Description,
         helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC031_UnboundedQueryMaterialization.html");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {
@@ -84,7 +86,7 @@ public sealed partial class UnboundedQueryMaterializationAnalyzer : DiagnosticAn
                 continue;
 
             if (current.Parent is { Type: INamedTypeSymbol { Name: "Expression", TypeArguments.Length: 1 } converted } conversion &&
-                converted.ContainingNamespace?.ToDisplayString() == "System.Linq.Expressions" &&
+                converted.ContainingNamespace.IsLinqExpressions() &&
                 IsQueryOperatorArgument(conversion))
             {
                 return true;

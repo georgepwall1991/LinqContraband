@@ -1,0 +1,269 @@
+namespace rowlimit
+
+@export("lc031_limited")
+pub fn limited(sql: [u8]) -> i32 {
+    if bounded(sql) { 1 } else { 0 }
+}
+
+test "SQLite accepts expressions that evaluate to a negative (unlimited) count" {
+    assert !bounded("SELECT * FROM Users LIMIT 0-1")
+    assert !bounded("SELECT * FROM Users LIMIT 5, 0 /* count */ - 1")
+    assert bounded("SELECT * FROM Users LIMIT 5, (10)")
+    assert bounded("SELECT * FROM Users LIMIT (10) OFFSET 3")
+    assert bounded("SELECT * FROM Users LIMIT 2+3")
+    assert bounded("SELECT * FROM Users LIMIT 5, 8 /* count */ - 3")
+    assert !bounded("SELECT * FROM Users LIMIT 9223372036854775807+1")
+    assert bounded("SELECT * FROM Users LIMIT 9223372036854775806+1")
+    assert !bounded("SELECT * FROM Users LIMIT @p1+3")
+    assert !bounded("SELECT * FROM Users LIMIT 5-3-4")
+    assert !bounded("SELECT TOP 100.0 PERCENT * FROM Users")
+    assert bounded("SELECT * FROM Users LIMIT (10) FOR UPDATE")
+}
+
+test "malformed input cannot prove a bound" {
+    assert !bounded("")
+    assert !bounded("SELECT TOP 3 * FROM (")
+    assert !bounded("SELECT TOP 3 * FROM [Users")
+    assert !bounded("SELECT * FROM Users LIMIT 1 /*")
+    assert !bounded("SELECT * FROM Users LIMIT {0")
+    assert !bounded("SELECT * FROM Users LIMIT @")
+    assert !bounded("SELECT * FROM Users LIMIT 1; SELECT * FROM Users")
+    assert !bounded("SELECT * FROM Users LIMIT 1 OFFSET 0 UNION SELECT * FROM Users")
+}
+
+test "recognize only outer clauses, ignoring quoted or commented text" {
+    assert bounded("SELECT 'it''s LIMIT 1' FROM Users LIMIT 3; -- done")
+    assert bounded("WITH x AS (SELECT * FROM t LIMIT 4) SELECT * FROM x limit ?")
+    assert !bounded("SELECT * FROM (SELECT * FROM t LIMIT 4) x")
+    assert !bounded("SELECT * FROM Users /* LIMIT 3 */")
+    assert !bounded("SELECT üLIMIT 10 FROM Users")
+    assert !bounded("SELECT TOP (5) /* note */ WITH TIES * FROM Users ORDER BY Id")
+    assert bounded("SELECT * FROM Users FETCH FIRST ROW ONLY")
+}
+
+@derive(Copy, Eq)
+priv enum Token {
+    End, Bad, Other, Count, Number, Plus, Minus, For, Dot, Open, Close, Comma, Semi,
+    Limit, Offset, Top, Percent, With, Ties, Fetch, Direction, Rows, SetOp, Exec
+}
+
+priv fn word(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || c == '_' || c >= 128
+}
+
+priv fn keyword(s: [u8]) -> Token {
+    match std.text.ascii_upper(s[0]) {
+        'L' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "LIMIT") => .Limit,
+        'O' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "OFFSET") => .Offset,
+        'T' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "TOP") => .Top,
+        'T' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "TIES") => .Ties,
+        'P' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "PERCENT") => .Percent,
+        'W' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "WITH") => .With,
+        'F' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "FOR") => .For,
+        'F' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "FETCH") => .Fetch,
+        'F' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "FIRST") => .Direction,
+        'N' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "NEXT") => .Direction,
+        'R' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "ROW") ||
+               std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "ROWS") => .Rows,
+        'U' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "UNION") => .SetOp,
+        'I' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "INTERSECT") => .SetOp,
+        'E' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "EXCEPT") => .SetOp,
+        'E' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "EXEC") ||
+               std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "EXECUTE") => .Exec,
+        'M' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "MINUS") => .SetOp,
+        _ => .Other,
+    }
+}
+
+priv fn lex(s: [u8], mut i: u64) -> Token {
+    let n = s.len()
+    while i < n {
+        let start = i
+        let c = s[i]
+        i += 1
+        if std.text.is_ascii_space(c) { continue }
+        if c == '#' || (c == '-' && i < n && s[i] == '-') {
+            i = std.bytes.find_byte(s, i, n, '\n')
+            continue
+        }
+        if c == '/' && i < n && s[i] == '*' {
+            i += 1
+            let depth: u64 = 1
+            while depth > 0 {
+                if i + 1 >= n { return .Bad }
+                if s[i] == '/' && s[i + 1] == '*' {
+                    depth += 1
+                    i += 2
+                } else if s[i] == '*' && s[i + 1] == '/' {
+                    depth -= 1
+                    i += 2
+                } else {
+                    i += 1
+                }
+            }
+            continue
+        }
+        if c == '\'' || c == '"' || c == '`' || c == '[' {
+            let close = if c == '[' { ']' } else { c }
+            while i < n {
+                let b = s[i]
+                i += 1
+                if b == '\\' && close != ']' {
+                    if i == n { return .Bad }
+                    i += 1
+                } else if b == close {
+                    if i == n || s[i] != close { return .Other }
+                    i += 1
+                }
+            }
+            return .Bad
+        }
+        if c == '$' || c == '@' || c == ':' || c == '?' {
+            while i < n && word(s[i]) { i += 1 }
+            if c == '$' && i < n && s[i] == '$' && !std.text.is_ascii_digit(s[start + 1]) {
+                i += 1
+                let end = std.bytes.find(s, i, n, s[start..i])
+                if end == n { return .Bad }
+                i = end + (i - start)
+                return .Other
+            }
+            if i == start + 1 && c != '?' { return .Other }
+            return .Count
+        }
+        if c == '{' {
+            while i < n && std.text.is_ascii_digit(s[i]) { i += 1 }
+            if i == start + 1 || i == n || s[i] != '}' { return .Bad }
+            i += 1
+            return .Count
+        }
+        if std.text.is_ascii_digit(c) {
+            while i < n && std.text.is_ascii_digit(s[i]) { i += 1 }
+            return .Number
+        }
+        if word(c) {
+            while i < n && word(s[i]) { i += 1 }
+            return keyword(s[start..i])
+        }
+        return match c {
+            '(' => .Open,
+            ')' => .Close,
+            ',' => .Comma,
+            ';' => .Semi,
+            '+' => .Plus,
+            '-' => .Minus,
+            '.' => .Dot,
+            _ => .Other,
+        }
+    }
+    .End
+}
+
+// Collapse a whole group into one token. Only a single literal or parameter
+// can prove a count. A nested SELECT, expression or empty group cannot.
+priv fn outer(s: [u8], mut i: u64) -> Token {
+    let t = lex(s, mut i)
+    if t == .Close { return .Bad }
+    if t != .Open { return t }
+    let depth: u64 = 1
+    let first = true
+    let simple = false
+    while depth > 0 {
+        let inner = lex(s, mut i)
+        if inner == .Bad || inner == .End { return .Bad }
+        if inner == .Close {
+            depth -= 1
+        } else {
+            if inner == .Open { depth += 1 }
+            simple = first && is_count(inner)
+        }
+        first = false
+    }
+    if simple { .Count } else { .Other }
+}
+
+priv fn is_count(t: Token) -> bool {
+    t == .Count || t == .Number
+}
+
+// Parse the just-consumed integer. The sentinel is outside signed SQL counts.
+priv fn integer(s: [u8], end: u64) -> u64 {
+    let start = end
+    while start > 0 && std.text.is_ascii_digit(s[start - 1]) { start -= 1 }
+    let value: u64 = 0
+    while start < end {
+        let digit = (s[start] - '0').to_u64()
+        if value > (9223372036854775807 - digit) / 10 { return 9223372036854775808 }
+        value = value * 10 + digit
+        start += 1
+    }
+    value
+}
+
+priv fn bounded(sql: [u8]) -> bool {
+    let i: u64 = 0
+    let found = false
+    while i < sql.len() {
+        let t = outer(sql, mut i)
+        if t == .SetOp || t == .Bad { return false }
+        if t == .Semi { return found && outer(sql, mut i) == .End }
+        // Local lookahead leaves the main cursor free to check the rest of
+        // the statement for set operators, unbalanced text and WITH TIES.
+        let j = i
+        if t == .Limit {
+            let count = outer(sql, mut j)
+            if !is_count(count) { return false }
+            let end = j
+            let tail = outer(sql, mut j)
+            if tail == .Comma {
+                count = outer(sql, mut j)
+                if !is_count(count) { return false }
+                end = j
+                tail = outer(sql, mut j)
+            }
+            if count == .Number && (tail == .Plus || tail == .Minus) {
+                if outer(sql, mut j) != .Number { return false }
+                let a = integer(sql, end)
+                let b = integer(sql, j)
+                if a > 9223372036854775807 || b > 9223372036854775807 { return false }
+                if tail == .Plus && a > 9223372036854775807 - b { return false }
+                if tail == .Minus && a < b { return false }
+                tail = outer(sql, mut j)
+            }
+            if tail == .End { return true }
+            if tail == .Semi { return outer(sql, mut j) == .End }
+            if tail != .Offset && tail != .For { return false }
+            i = j
+            found = true
+        } else if t == .Top || t == .Fetch {
+            let part = outer(sql, mut j)
+            if t == .Fetch {
+                if part != .Direction { continue }
+                part = outer(sql, mut j)
+                if is_count(part) { part = outer(sql, mut j) }
+                if part != .Rows { continue }
+            } else if !is_count(part) {
+                continue
+            }
+            let tail = outer(sql, mut j)
+            if tail == .Dot || tail == .Percent || (tail == .With && outer(sql, mut j) == .Ties) { return false }
+            found = true
+        }
+    }
+    found
+}
+
+// LC056 uses the first unquoted keyword. For this corpus the driver reduces
+// LINQ to pass-throughs (including same-type Cast) and a possible SQL filter.
+@export("exec_composition")
+pub fn exec_composition(sql: [u8], filtered: i32) -> i32 {
+    let i: u64 = 0
+    if filtered != 0 && lex(sql, mut i) == .Exec { 1 } else { 0 }
+}
+
+test "a comment can separate EXEC from its procedure" {
+    assert exec_composition("EXEC/* note */ dbo.GetUsers", 1) == 1
+    assert exec_composition(" -- note\n execute dbo.GetUsers", 1) == 1
+    assert exec_composition("EXEC dbo.GetUsers", 0) == 0
+    assert exec_composition("EXECUTIONS_VIEW", 1) == 0
+    assert exec_composition("SELECT 'EXEC' AS marker", 1) == 0
+}

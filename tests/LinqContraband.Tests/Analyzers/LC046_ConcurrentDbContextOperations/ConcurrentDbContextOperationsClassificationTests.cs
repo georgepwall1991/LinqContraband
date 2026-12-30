@@ -232,7 +232,7 @@ namespace TestApp
     }
 
     [Fact]
-    public async Task ComputedDbSetProperty_ShouldNotTrigger()
+    public async Task DirectDbSetGetter_OnSameContext_ShouldTrigger()
     {
         var test = @"using Microsoft.EntityFrameworkCore;
 using System.Threading.Tasks;" + EfMock + @"
@@ -242,6 +242,31 @@ namespace TestApp
     public sealed class AppDbContext : DbContext
     {
         public DbSet<User> Users => Set<User>();
+    }
+
+    public sealed class Program
+    {
+        public async Task Run(AppDbContext db)
+        {
+            await Task.WhenAll({|#0:db.Users.ToListAsync()|}, {|#1:db.Users.AnyAsync()|});
+        }
+    }
+}";
+
+        await VerifyCS.VerifyAnalyzerAsync(test, VerifyCS.Diagnostic().WithLocation(1).WithLocation(0).WithArguments("db"));
+    }
+
+    [Fact]
+    public async Task ForwardedDbSetProperty_ShouldNotTrigger()
+    {
+        var test = @"using Microsoft.EntityFrameworkCore;
+using System.Threading.Tasks;" + EfMock + @"
+namespace TestApp
+{
+    public sealed class User { }
+    public sealed class AppDbContext : DbContext
+    {
+        public DbSet<User> Users => new DbContext().Set<User>();
     }
 
     public sealed class Program

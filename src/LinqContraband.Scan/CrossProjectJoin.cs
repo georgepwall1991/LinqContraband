@@ -58,6 +58,7 @@ internal static class CrossProjectJoin
 
         var expected = parts[1] switch
         {
+            "R" => 1,
             "Q" or "S" => 2,
             "C" => 5,
             "I" => 3,
@@ -75,12 +76,16 @@ internal static class CrossProjectJoin
     public static IReadOnlyList<Finding> Resolve(IEnumerable<CrossProjectFact> facts)
     {
         var graph = new Graph();
+        var factories = new Dictionary<string, string>(StringComparer.Ordinal);
         var callSites = new List<CrossProjectFact>();
         foreach (var fact in facts)
         {
             var fields = fact.Fields;
             switch (fact.Kind)
             {
+                case "R":
+                    factories.TryAdd(fields[0], fields[0]);
+                    break;
                 case "Q":
                     graph.Queries.TryAdd(fields[0], fields[1]);
                     break;
@@ -112,16 +117,17 @@ internal static class CrossProjectJoin
         foreach (var site in callSites)
         {
             var fields = site.Fields;
-            var isQuery = fields[0] == "7";
+            var returned = fields[0] == "7r";
+            var isQuery = returned || fields[0] == "7";
             if (!isQuery && fields[0] != "10")
                 continue;
 
-            var executions = isQuery ? graph.Queries : graph.Saves;
+            var executions = returned ? factories : isQuery ? graph.Queries : graph.Saves;
             var execution = graph.ResolveCall(
                 new Call(fields[1], fields[2], fields[3], Memoized: false),
                 executions,
                 followMemoized: !isQuery,
-                MaxDepth,
+                returned ? 1 : MaxDepth,
                 new HashSet<string>(StringComparer.Ordinal));
             if (execution is null)
                 continue;
@@ -134,7 +140,10 @@ internal static class CrossProjectJoin
                 "i" => "Info",
                 _ => Rules[ruleId].Severity,
             };
-            findings.Add(new Finding(ruleId, severity, Message(isQuery, fields[6], execution, fields[4], fields[5]), site.Path, site.Line, site.Column));
+            var message = returned
+                ? $"The EF query returned by '{fields[6]}' executes once per item. Fetch data in bulk before iterating."
+                : Message(isQuery, fields[6], execution, fields[4], fields[5]);
+            findings.Add(new Finding(ruleId, severity, message, site.Path, site.Line, site.Column));
         }
 
         return findings;

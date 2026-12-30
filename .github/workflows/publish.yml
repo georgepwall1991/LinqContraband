@@ -62,6 +62,7 @@ jobs:
           8.0.x
           9.0.x
           10.0.x
+          11.0.x
 
     # No NuGet package cache here: a release build restores from nuget.org so a
     # poisoned Actions cache entry can never end up inside a published package.
@@ -72,7 +73,7 @@ jobs:
       run: dotnet build -c Release --no-restore
 
     - name: Verify Sample Diagnostics
-      run: dotnet run --project tools/SampleDiagnosticsVerifier/SampleDiagnosticsVerifier.csproj --configuration Release -- --configuration Release --frameworks net8.0 net9.0 net10.0
+      run: dotnet run --project tools/SampleDiagnosticsVerifier/SampleDiagnosticsVerifier.csproj --configuration Release -- --configuration Release --frameworks net8.0 net9.0 net10.0 net11.0
 
     - name: Test
       run: dotnet test -c Release --no-build --verbosity normal

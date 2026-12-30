@@ -17,7 +17,7 @@ public sealed partial class EntityMissingPrimaryKeyAnalyzer
             if (current is InvocationExpressionSyntax invocation &&
                 invocation.Expression is MemberAccessExpressionSyntax memberAccess &&
                 memberAccess.Name is GenericNameSyntax genericName &&
-                genericName.Identifier.Text == "Entity")
+                genericName.Identifier.ValueText == "Entity")
             {
                 var typeArg = genericName.TypeArgumentList.Arguments.FirstOrDefault();
                 if (typeArg != null)

@@ -29,7 +29,7 @@ public sealed partial class RedundantIdentitySelectAnalyzer
     {
         return type is INamedTypeSymbol namedType &&
                namedType.Name == "IEnumerable" &&
-               namedType.ContainingNamespace?.ToString() == "System.Collections.Generic" &&
+               namedType.ContainingNamespace.IsGenericCollections() &&
                namedType.TypeArguments.Length == 1;
     }
 

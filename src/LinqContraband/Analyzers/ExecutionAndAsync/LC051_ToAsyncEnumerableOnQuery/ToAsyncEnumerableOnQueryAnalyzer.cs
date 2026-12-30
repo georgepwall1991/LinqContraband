@@ -40,7 +40,9 @@ public sealed class ToAsyncEnumerableOnQueryAnalyzer : DiagnosticAnalyzer
         Description,
         helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC051_ToAsyncEnumerableOnQuery.html");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {
@@ -85,7 +87,7 @@ public sealed class ToAsyncEnumerableOnQueryAnalyzer : DiagnosticAnalyzer
     private static bool IsEnumerableOfT(ITypeSymbol type)
     {
         return type is INamedTypeSymbol { Name: "IEnumerable", IsGenericType: true } named &&
-               named.ContainingNamespace?.ToString() == "System.Collections.Generic";
+               named.ContainingNamespace.IsGenericCollections();
     }
 
     /// <summary>
@@ -135,10 +137,10 @@ public sealed class ToAsyncEnumerableOnQueryAnalyzer : DiagnosticAnalyzer
         if (containingType == null)
             return false;
 
-        if (containingType.Name == "Queryable" && containingType.ContainingNamespace?.ToString() == "System.Linq")
+        if (containingType.Name == "Queryable" && containingType.ContainingNamespace.IsSystemLinq())
             return true;
 
-        return containingType.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore";
+        return containingType.ContainingNamespace.IsEfCoreRoot();
     }
 
     private static Location GetLocation(IInvocationOperation invocation)

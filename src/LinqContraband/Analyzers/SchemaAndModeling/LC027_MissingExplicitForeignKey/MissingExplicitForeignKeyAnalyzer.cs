@@ -35,7 +35,9 @@ public sealed partial class MissingExplicitForeignKeyAnalyzer : DiagnosticAnalyz
         Description,
         helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC027_MissingExplicitForeignKey.html");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {
@@ -59,7 +61,7 @@ public sealed partial class MissingExplicitForeignKeyAnalyzer : DiagnosticAnalyz
 
         if (!namedType.IsDbContext()) return;
         if (namedType.Name == "DbContext" &&
-            namedType.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+            namedType.ContainingNamespace.IsEfCoreRoot())
             return;
 
         var entityTypes = CollectDbSetEntityTypes(namedType);

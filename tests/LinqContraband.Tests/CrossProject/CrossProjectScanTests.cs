@@ -83,6 +83,34 @@ public class CrossProjectScanTests
         """);
 
     [Fact]
+    public async Task ReturnedQuery_RequiresBothAnEfFactoryAndPerItemExecution()
+    {
+        var repository = new ScanProject("Shop.Factory", """
+            using Shop.Domain;
+            public class Factory
+            {
+                private readonly DbContext db;
+                public Factory(DbContext db) => this.db = db;
+                public IQueryable<Customer> Query() => db.Set<Customer>();
+                public IQueryable<Customer> Memory() => new List<Customer>().AsQueryable();
+            }
+            """);
+        var findings = await CrossProjectScan.FindAsync(Domain, repository, App("""
+                var source = new Factory(null);
+                foreach (var id in ids)
+                {
+                    _ = source.Query().Where(c => c.Id == id).ToList();
+                    _ = source.Query().Where(c => c.Id == id);
+                    _ = source.Memory().Count();
+                    _ = source.Query().AsEnumerable().ToList();
+                }
+            """));
+        var finding = Assert.Single(findings);
+        Assert.Equal("LC007", finding.Rule);
+        Assert.Contains(".Where(c => c.Id == id).ToList()", finding.Code);
+    }
+
+    [Fact]
     public async Task InterfaceImplementedInAnotherProject_ReportsThePerItemCall()
     {
         var findings = await CrossProjectScan.FindAsync(

@@ -154,6 +154,6 @@ public sealed partial class ExecuteDeleteBypassesTrackedDeleteAnalyzer
     private static bool IsFrameworkDbContextType(ITypeSymbol? type)
     {
         return type?.Name == "DbContext" &&
-               type.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore";
+               type.ContainingNamespace.IsEfCoreRoot();
     }
 }

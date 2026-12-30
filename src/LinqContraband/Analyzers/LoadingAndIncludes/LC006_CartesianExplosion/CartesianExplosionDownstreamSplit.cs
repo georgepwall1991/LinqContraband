@@ -141,6 +141,6 @@ public sealed partial class CartesianExplosionAnalyzer
     private static bool IsQueryableDefinition(ITypeSymbol type)
     {
         return type is INamedTypeSymbol { Name: "IQueryable", Arity: 1 } named &&
-               named.ContainingNamespace?.ToDisplayString() == "System.Linq";
+               named.ContainingNamespace.IsSystemLinq();
     }
 }

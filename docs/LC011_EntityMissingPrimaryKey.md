@@ -83,6 +83,8 @@ The code fix offers `public int Id { get; set; }` only when the entity is source
 
 ## Analyzer Logic
 
+Fluent configuration names can use C# identifier escapes. For example, `modelBuilder.@Entity<Order>().@HasKey(o => o.Number)` defines the same key as the unescaped calls.
+
 ### ID: `LC011`
 ### Category: `Design`
 ### Severity: `Warning`

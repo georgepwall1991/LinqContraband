@@ -70,7 +70,7 @@ public sealed partial class AnyOverCountFixer : CodeFixProvider
         if (countInvocation == null || countInvocation.Expression is not MemberAccessExpressionSyntax memberAccess)
             return document;
 
-        var anyMethodName = GetReplacementMethodName(memberAccess.Name.Identifier.Text);
+        var anyMethodName = GetReplacementMethodName(memberAccess.Name.Identifier.ValueText);
         if (anyMethodName == null)
             return document;
 
@@ -80,7 +80,15 @@ public sealed partial class AnyOverCountFixer : CodeFixProvider
         if (isAwaited)
             replacement = SyntaxFactory.AwaitExpression(replacement);
 
-        if (binaryExpr.IsKind(SyntaxKind.EqualsExpression) && HasZeroConstant(binaryExpr, semanticModel, cancellationToken))
+        // Normalize the comparison around the count, including reversed operands.
+        var empty = binaryExpr.Kind() switch
+        {
+            SyntaxKind.EqualsExpression => HasZeroConstant(binaryExpr, semanticModel, cancellationToken),
+            SyntaxKind.LessThanExpression or SyntaxKind.LessThanOrEqualExpression => leftInvocation != null,
+            SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanOrEqualExpression => rightInvocation != null,
+            _ => false
+        };
+        if (empty)
             replacement = SyntaxFactory.PrefixUnaryExpression(
                 SyntaxKind.LogicalNotExpression,
                 SyntaxFactory.ParenthesizedExpression(replacement.WithoutTrivia()))

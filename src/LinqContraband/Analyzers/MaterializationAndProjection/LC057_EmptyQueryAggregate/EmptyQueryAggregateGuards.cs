@@ -16,12 +16,20 @@ public sealed partial class EmptyQueryAggregateAnalyzer
     /// </summary>
     private static bool HasNonEmptyGuard(IInvocationOperation aggregate, IOperation source)
     {
+        var sourceRoot = GetQueryRoot(source);
+        // A default scalar row makes even an empty projection aggregatable.
+        // Stop at later filters so they can remove that row again.
+        if (sourceRoot is IInvocationOperation { TargetMethod: { Name: "DefaultIfEmpty", TypeArguments.Length: 1 } } fallback &&
+            fallback.TargetMethod.ContainingType is { Name: "Queryable" } type &&
+            type.ContainingNamespace.IsSystemLinq() &&
+            fallback.TargetMethod.TypeArguments[0].IsValueType)
+            return true;
+
         var root = (IOperation)aggregate;
         while (root.Parent != null)
             root = root.Parent;
 
         var aggregateStart = aggregate.Syntax.SpanStart;
-        var sourceRoot = GetQueryRoot(source);
 
         foreach (var descendant in root.Descendants())
         {
@@ -33,8 +41,40 @@ public sealed partial class EmptyQueryAggregateAnalyzer
             }
 
             var candidateSource = candidate.GetInvocationReceiver();
-            if (candidateSource != null && IsSameQueryRoot(GetQueryRoot(candidateSource), sourceRoot))
+            if (candidateSource != null && ChecksRowsFor(candidate, candidateSource, sourceRoot))
                 return true;
+        }
+
+        return false;
+    }
+
+    private static bool ChecksRowsFor(IInvocationOperation check, IOperation checkedSource, IOperation source)
+    {
+        var root = GetQueryRoot(checkedSource);
+        // Any(predicate) proves that Where(predicate) has a row as well.
+        if (source is IInvocationOperation { TargetMethod.Name: "Where", Arguments.Length: 2 } where &&
+            where.GetInvocationReceiver() is { } beforeWhere &&
+            IsSameQueryRoot(root, GetQueryRoot(beforeWhere)))
+        {
+            foreach (var argument in check.Arguments)
+            {
+                if (argument.Parameter?.Name == "predicate" &&
+                    argument.Value.Syntax.IsEquivalentTo(where.Arguments[1].Value.Syntax))
+                    return true;
+            }
+        }
+
+        // A successful check of a subset also proves its parent is nonempty.
+        for (int depth = 0; depth < 32; depth++)
+        {
+            if (IsSameQueryRoot(root, source))
+                return true;
+            if (root is not IInvocationOperation filter ||
+                filter.TargetMethod.Name is not ("Where" or "Skip" or "Take" or "SkipWhile" or "TakeWhile" or
+                    "OfType" or "Intersect" or "Except") ||
+                filter.GetInvocationReceiver() is not { } parent)
+                break;
+            root = GetQueryRoot(parent);
         }
 
         return false;
@@ -45,13 +85,18 @@ public sealed partial class EmptyQueryAggregateAnalyzer
         return method.Name is "Any" or "AnyAsync" or "Count" or "CountAsync" or "LongCount" or "LongCountAsync";
     }
 
-    /// <summary>Walks back through query operators to the local, member or call the query starts from.</summary>
+    /// <summary>Keep row-removing operators in the comparison. Checking a broader
+    /// query before applying a filter does not prove the filtered query has rows.</summary>
     private static IOperation GetQueryRoot(IOperation operation)
     {
         var current = operation.UnwrapConversions();
         for (var depth = 0; depth < 32; depth++)
         {
             if (current is not IInvocationOperation invocation || !invocation.Type.IsIQueryable())
+                break;
+
+            if (invocation.TargetMethod.Name is "Where" or "Skip" or "Take" or "SkipWhile" or "TakeWhile" or
+                "OfType" or "Intersect" or "Except" or "Join" or "SelectMany" or "DefaultIfEmpty")
                 break;
 
             var receiver = invocation.GetInvocationReceiver();

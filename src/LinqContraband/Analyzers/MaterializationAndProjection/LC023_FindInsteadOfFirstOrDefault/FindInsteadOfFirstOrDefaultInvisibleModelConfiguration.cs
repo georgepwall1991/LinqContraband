@@ -83,7 +83,7 @@ internal static partial class FindInsteadOfFirstOrDefaultKeyAnalysis
         for (var current = contextType; current != null; current = current.BaseType)
         {
             if (current.Name == "DbContext" &&
-                current.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore")
+                current.ContainingNamespace.IsEfCoreRoot())
             {
                 return false;
             }

@@ -1,4 +1,5 @@
 using System.Threading;
+using LinqContraband.CrossProject;
 using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -37,13 +38,16 @@ internal sealed class NPlusOneHelperCallMatch
 /// </summary>
 internal static partial class NPlusOneLooperAnalysis
 {
-    internal const int MaxHelperDepth = 3;
+    internal const int MaxHelperDepth = 4;
 
     public static NPlusOneHelperCallMatch? AnalyzeHelperCall(
         IInvocationOperation invocation,
         NPlusOneLooperHelperCache cache,
         CancellationToken cancellationToken)
     {
+        if (AnalyzeIteratorArguments(invocation, cache, cancellationToken) is { } iterator)
+            return iterator;
+
         var inLoop = invocation.FindEnclosingLoop() != null;
         if (!inLoop && FindPerElementOperator(invocation, out _) == null)
             return null;
@@ -178,6 +182,9 @@ internal static partial class NPlusOneLooperAnalysis
         NPlusOneLooperHelperCache cache,
         CancellationToken cancellationToken)
     {
+        if (!SymbolEqualityComparer.Default.Equals(helper.ContainingAssembly, cache.Compilation.Assembly))
+            return NPlusOneMetadata.Lookup(helper, cache.MatchExecution == null ? "Q" : "S");
+
         if (!TryGetHelperBody(helper, cache, cancellationToken, out var root))
             return NPlusOneLooperHelperCache.NoExecution;
 

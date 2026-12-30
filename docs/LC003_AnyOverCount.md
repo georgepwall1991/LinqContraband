@@ -73,6 +73,10 @@ query.Count() != 0;
 0 != query.Count();
 query.Count() == 0;
 0 == query.Count();
+query.Count() < 1;
+1 > query.Count();
+query.Count() <= 0;
+0 >= query.Count();
 await query.CountAsync() == 0;
 await query.LongCountAsync() != 0;
 ```

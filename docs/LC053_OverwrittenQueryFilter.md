@@ -59,6 +59,7 @@ builder.HasQueryFilter("SoftDelete", b => !b.IsDeleted);
 ## When it stays quiet (non-goals)
 
 - One filter per entity type, or only named filters.
+- Direct `OnModelCreating` overrides in unrelated context types configure separate models, even if the same CLR entity appears in both. A base and derived context may share model configuration. Separate configuration classes may also run together, so those cases still receive conflict checks.
 - `HasQueryFilter(null)`, which clears the filter on purpose.
 - Filters in mutually exclusive branches (`if` / `else`, `?:`, `switch` sections and arms).
 - The non-generic `EntityTypeBuilder.HasQueryFilter(LambdaExpression)`, usually called in a loop over `modelBuilder.Model.GetEntityTypes()`. The rule cannot tell which entity type each call configures.

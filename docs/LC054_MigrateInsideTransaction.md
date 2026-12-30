@@ -1,7 +1,7 @@
 ---
 layout: default
 title: "LC054: Migrate called inside a user transaction"
-description: "LC054 flags EF Core Database.Migrate() and MigrateAsync() calls inside a transaction begun on the same context, which EF Core 9 and later reject at startup."
+description: "LC054 flags Database.Migrate() and MigrateAsync() inside a user transaction on the same EF Core context, which can warn or fail on EF Core 9+."
 ---
 
 # LC054: Migrate called inside a user transaction
@@ -16,10 +16,10 @@ Detect `Database.Migrate()` and `Database.MigrateAsync()` calls that run while a
 
 ## The Problem
 
-Before EF Core 9, wrapping migrations in an explicit transaction inside an execution strategy was the documented way to make them resilient. From EF Core 9, `Migrate` starts its own transaction, runs its own execution strategy, and takes a database lock so that two app instances cannot migrate at once. When the context already has a transaction, EF Core raises `MigrationsUserTransactionWarning`, which is configured to throw by default. With a retrying execution strategy it throws `NotSupportedException` whatever the warning setting. Either way the app fails at startup, often only after the EF Core upgrade reaches production.
+Before EF Core 9, wrapping migrations in an explicit transaction inside an execution strategy was the documented way to make them resilient. From EF Core 9, `Migrate` starts its own transaction, runs its own execution strategy, and takes a database lock so that two app instances cannot migrate at once. An existing transaction can trigger `MigrationsUserTransactionWarning`. In the SQLite probes on EF Core 10 and 11, the migration ran and emitted the warning. Promoting the warning to an error or using a retrying execution strategy can make the same pattern fail. Let EF manage the migration transaction.
 
 ```csharp
-// Violation: EF Core 9+ throws when MigrateAsync runs inside this transaction.
+// Violation: MigrateAsync runs inside an existing transaction.
 await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
 {
     await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -56,8 +56,8 @@ The rule runs only when the project references EF Core 9 or later, detected by `
 - The transaction was begun on a different context, on a computed property that may return a new context on each read, or the context local is reassigned before `Migrate`.
 - The transaction is begun conditionally (`cond ? ctx.Database.BeginTransaction() : null`, or inside an `if`).
 - `Migrate` runs in a lambda or local function and the transaction is outside it, since the delegate may run after the transaction ends.
-- `TransactionScope`. EF Core suppresses the ambient transaction while it migrates, so it does not trigger the error.
-- Transactions attached with `Database.UseTransaction(dbTransaction)`. They also trigger the error but are not tracked.
+- `TransactionScope`. EF Core suppresses the ambient transaction while it migrates, so it does not trigger this warning.
+- Transactions attached with `Database.UseTransaction(dbTransaction)`. They also trigger this warning but are not tracked.
 - The project downgrades the warning anywhere with `Ignore(RelationalEventId.MigrationsUserTransactionWarning)` or `Log(...)`.
 
 ## Code Fix

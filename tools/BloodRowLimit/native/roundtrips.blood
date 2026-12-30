@@ -1,0 +1,41 @@
+namespace rowlimit
+
+// Start with one read of the outer sequence. Each customer has two
+// orders. P selects products, including two rows independent of size.
+// K and L collapse repeated keys via a cache or lazy navigation fixup.
+// I tracks the included target; D detaches it before a subsequent Find.
+@export("roundtrips")
+pub fn roundtrips(plan: [u8], size: i32) -> i32 {
+    let rows = size
+    let tracked = false
+    for op in plan {
+        match op {
+            'O' => { rows = size * 2 },
+            'P' => { rows = size + 2 },
+            '1' => { rows = 1 },
+            'I' => { tracked = true },
+            'D' => { tracked = false },
+            'K' if rows > 3 => { rows = 3 },
+            'K' => {},
+            'L' if rows > size => { rows = size },
+            'L' => {},
+            'F' if tracked => { return 1 },
+            'F' | 'Q' | 'W' => { return rows + 1 },
+            _ => { return -1 },
+        }
+    }
+    -1
+}
+
+test "memoization depends on the size of the key space" {
+    assert roundtrips("KQ", 2) == 3
+    assert roundtrips("KQ", 6) == 4
+    assert roundtrips("OLQ", 6) == 7
+}
+
+test "tracking and cardinality change the cost of the same call" {
+    assert roundtrips("OIF", 6) == 1
+    assert roundtrips("OIDF", 6) == 13
+    assert roundtrips("1LQ", 6) == 2
+    assert roundtrips("PW", 6) == 9
+}

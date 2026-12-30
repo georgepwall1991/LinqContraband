@@ -70,7 +70,7 @@ private Task<Customer?> GetCustomerAsync(int id, CancellationToken ct) =>
     _db.Customers.FirstOrDefaultAsync(c => c.Id == id, ct);
 ```
 
-This covers ordinary and static methods, extension methods, local functions and (see below) interface and virtual methods whose source is in the project being analyzed, followed up to three calls deep (loop → `A` → `B` → `C` running the query). The helper's execution must be one LC007 would report if it were written in the loop: `Find`, an explicit load, or a materializer or executor on a provably EF-backed source such as `_db.Customers` or `db.Set<T>()`. The loop exemptions below (batch, drain, polling, retry, `Chunk`, level-by-level loops) apply at the call site exactly as they do to a direct query, and a `while`, `do` or `for` loop whose condition runs a query through a helper (`while (await HasPendingAsync())`) counts as a drain loop.
+This covers ordinary and static methods, extension methods, local functions and (see below) interface and virtual methods whose source is in the project being analyzed, followed up to four calls deep (loop → `A` → `B` → `C` → `D` running the query). The helper's execution must be one LC007 would report if it were written in the loop: `Find`, an explicit load, or a materializer or executor on a provably EF-backed source such as `_db.Customers` or `db.Set<T>()`. The loop exemptions below (batch, drain, polling, retry, `Chunk`, level-by-level loops) apply at the call site exactly as they do to a direct query, and a `while`, `do` or `for` loop whose condition runs a query through a helper (`while (await HasPendingAsync())`) counts as a drain loop.
 
 A call through an interface, or to an `abstract` or `virtual` method, is followed into every implementation the project declares, and reported when all of them run a query:
 
@@ -99,9 +99,9 @@ foreach (var id in customerIds)
 ```
 
 LC007 stays quiet on a helper call when:
-- it goes through an interface or a virtual method and the implementations disagree: one of them reads a list, a dictionary or a cache, is memoized, or has no source to read. An in-memory or caching implementation means the loop may never reach the database;
+- the concrete receiver is unknown and the implementations disagree: one of them reads a list, a dictionary or a cache, is memoized, or has no source to read. An in-memory or caching implementation means the loop may never reach the database;
 - the interface, or the receiver's class, is not declared in the project being analyzed (`IComparer<T>`, a contract from another project), has no implementation here, or has more than eight;
-- the helper exists only as metadata, or its source belongs to another project (the scanner follows those, see "Helpers in another project" below);
+- the helper exists only as metadata without an exported summary, or its source belongs to another project without a summary (the scanner follows those, see "Helpers in another project" below);
 - the query sits in a lambda or local function the helper only declares, such as a cache factory `_cache.GetOrCreateAsync(key, _ => db.Customers.FirstAsync(...))`;
 - the helper is memoized: it calls a cache API (`TryGetValue`, `ContainsKey`, `GetOrAdd`, `GetOrCreate`, any `*Cache*` type), assigns with `??=` or reads with `??` a field or property, or returns early from an `if` that reads a field or property of its own type before the query;
 - the helper's query is inside a loop of its own (reported there once, or exempt there as a batch loop);
@@ -110,8 +110,25 @@ LC007 stays quiet on a helper call when:
 
 The code fix is not offered for helper calls.
 
+#### Direct calls and known inputs
+LC007 follows a local interface variable initialized with a concrete repository, a directly assigned lambda, and a scalar compiled EF query. It recognizes relational `ExecuteSql` calls. It also checks a source helper that consumes a queryable argument or invokes a callback in a foreach over another parameter. The helper must leave the parameters intact. The evidence belongs to the call site, so passing an in-memory sequence elsewhere stays safe.
+
+A dictionary miss followed by a write of the query result under the same property key counts as memoization. A cache keyed by the row’s own primary key still gets a warning. Check distinct-key cardinality for other keys separately. A tracked `Include(o => o.Customer)` can satisfy `db.Customers.Find(o.CustomerId)` through EF's identity map. This heuristic assumes conventional keys and the default tracking behavior. Recheck custom mappings and global tracking settings.
+
 #### Helpers in another project
-A build compiles one project at a time and sees a referenced project as an assembly without method bodies, so LC007 cannot follow a call into another project in the IDE or in `dotnet build`. The [scanner](/LinqContraband/ef-core-query-scanner/) builds the whole solution and can: `dnx LinqContraband.Scan` reports a per-item call as LC007 when its target, in any project of the solution, runs a query. That covers a method or static helper of another project, an interface declared in one project and implemented in another (when every implementation outside test projects runs a query), and a service that calls on into a repository, up to four methods deep. The message reads `'GetById' runs 'Find' in another project on every iteration of the loop`. The loop exemptions on this page, `#pragma warning disable LC007` and the configured severity apply at the call site.
+A normal reference assembly omits method bodies. To make direct calls visible in the IDE and in `dotnet build`, install LinqContraband in both projects and add this item to the **data library** project.
+
+```xml
+<ItemGroup>
+  <AssemblyMetadata Include="LinqContraband.ExportNPlusOne" Value="true" />
+</ItemGroup>
+```
+
+Rebuild the library with SDK assembly info generation enabled. Alternatively put `[assembly: System.Reflection.AssemblyMetadata("LinqContraband.ExportNPlusOne", "true")]` in its source. The generator adds versioned assembly attributes for public, nonvirtual methods on public types. These identify methods by signature and record a query, a save or an EF query factory. The attributes are visible to consumers of the assembly. A factory alone is deferred. LC007 checks where the caller executes it. The analyzer needs no scanner or native library. Libraries built without these attributes remain opaque.
+
+The [scanner](/LinqContraband/ef-core-query-scanner/) builds the whole solution. `dnx LinqContraband.Scan` reports a per-item call as LC007 when its target, in any project of the solution, runs a query. That covers a method or static helper of another project, an interface declared in one project and implemented in another (when every implementation outside test projects runs a query), and a service that calls on into a repository, up to four methods deep. The message reads `'GetById' runs 'Find' in another project on every iteration of the loop`. The loop exemptions on this page, `#pragma warning disable LC007` and the configured severity apply at the call site.
+
+The scanner can also join an external factory whose returns are all EF queries to a per-item terminal in the caller. A factory call by itself is deferred.
 
 #### Queries a helper returns
 A repository that hands out an `IQueryable` moves the query's root out of sight. LC007 reads a method or property of the project whose type is `IQueryable<T>` or `DbSet<T>` and treats its result as EF-backed when every `return` is:
@@ -172,6 +189,7 @@ The code fix is not offered inside lambdas.
 - Loop-source materialization that happens once before iteration, such as the `db.Users.ToList()` part of a `foreach`
 - `while`, `do` and `for` loops that run until the database says they are done, as long as the loop condition does not walk an item source of its own (see below)
 - Load-once guards that run the query at most once (see below)
+- A `foreach` over `Enumerable.Empty<T>()`, a zero- or one-element Range or Repeat, or a query capped by `Take(1)`. A constant Skip or SkipLast reduces a known upper bound. For example, `ids.Take(2).Skip(1)` and `ids.TakeLast(1)` can each yield at most one item. DefaultIfEmpty can turn zero into one. A filter or projection preserves the cap. Appending items or flattening a sequence can reintroduce repetition. The same bound applies to per-element callbacks such as `ids.Take(1).Select(...)`. An outer loop can still run the query repeatedly.
 - Loops that cannot run the query twice: a `foreach` over a LanguageExt `Option<T>` or `OptionUnsafe<T>` (zero or one value, the library's "if present" idiom) or over the sequence form of an `Option<T>` or `Either<L, R>` / `EitherUnsafe<L, R>` (`maybeList.RightToSeq()`, `option.ToSeq()`, and the leftover list, array and enumerable forms `ToList` / `ToArray` / `AsEnumerable` / `LeftToSeq` / `RightToList` / `RightToArray` / `LeftToArray` / `RightAsEnumerable` / `LeftAsEnumerable`), a body whose last statement is a `return`, `throw`, `break` or `yield break` with no `continue` or `goto` in it, and a query on a path that leaves the loop, such as `if (match) return await db.Users.FirstAsync(...);` or a query followed in its block by `return`/`break`/`yield break` in a `foreach`, `for`, `while` or `do`. An outer per-item loop around them still reports, as does a `break` that only leaves a `switch` or a `goto` that skips the exit.
 - Loops over a list whose length the source code fixes: `foreach (var role in new[] { "Admin", "User" })`, a collection built from an initializer alone (`new List<int> { 1, 2, 3 }`), the values or names of an enum (`Enum.GetValues<OrderStatus>()`, `Enum.GetValues(typeof(T)).Cast<T>()`), a local whose only assignment is such an array or enum call, and a per-element lambda over any of them (`new[] { 1, 2, 3 }.Select(id => db.Users.Find(id))`). The number of queries is the same however much data there is, so it is not an N+1; one grouped query may still be tidier. An outer per-item loop around it still reports, and so does anything the data can size: `new int[count]`, `new List<int>(ids) { 0 }`, `new[] { 1, 2 }.Concat(ids)`, `Enumerable.Range(0, count)`, a local that is assigned twice, and a list held in a local (it can grow after it is declared). A list held in a field, a `for` loop with a constant bound, a C# 12 collection expression (`foreach (var id in (int[])[1, 2, 3])`, a local that only holds one, `(List<int>)[1, 2, 3]`, a collection expression of tuples, or a spread of data), a span-backed collection expression (`foreach (var id in (ReadOnlySpan<int>)[1, 2, 3])`, a local that only holds one, or a spread of data), and a `stackalloc` array (`stackalloc int[] { 1, 2, 3 }`, or `stackalloc int[count]`) are not followed. A bare `foreach (var id in [1, 2, 3])` has no target type.
 

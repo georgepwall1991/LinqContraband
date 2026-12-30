@@ -48,8 +48,9 @@ public sealed partial class MissingIncludeAnalyzer : DiagnosticAnalyzer
         helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC045_MissingInclude.html"
     );
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
-        ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {
@@ -164,6 +165,15 @@ public sealed partial class MissingIncludeAnalyzer : DiagnosticAnalyzer
         );
         if (accesses == null || accesses.Count == 0)
             return;
+
+        if (!returnsCollection && !query.IsNoTracking && invocation.FindEnclosingLoop() == null &&
+            invocation.FindOwningExecutableRoot() is IMethodBodyOperation &&
+            HasDirectProxySetup(query.ContextType, context))
+        {
+            accesses.RemoveAll(access => IsSingleProxyRead(access, query.EntityType));
+            if (accesses.Count == 0)
+                return;
+        }
 
         AddModelAutoIncludePrefixes(
             query,

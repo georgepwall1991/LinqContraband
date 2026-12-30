@@ -83,6 +83,8 @@ Helper-local or reassigned captured contexts and potentially throwing argument e
 helper chains, and branch or multi-operation bodies
 remain outside this deliberately narrow interprocedural proof.
 
+A nonvirtual expression-bodied property such as `public DbSet<User> Users => Set<User>();` identifies the same context as its receiver. Starting two operations through that property before awaiting either can throw. The rule checks the resolved EF method and leaves getters that forward to another context alone.
+
 The analyzer follows stable locals, parameters, readonly fields, source-visible auto-properties, `DbSet` members,
 `DbContext.Set<TEntity>()`, and transparent LINQ or EF query chains. It also reports
 `Task.WhenAll(items.Select(...))` when the selector captures one outer context and the source can contain multiple
@@ -142,7 +144,7 @@ strings with non-whitespace literal text, and single-assignment locals resolving
 proven non-blank stays quiet, which is a deliberate conservative false negative.
 
 To preserve precision, LC046 stays quiet for sequential awaits, separate contexts, branch-exclusive operations,
-unproven reassigned or escaped task/context state, repository-produced `IQueryable` values, computed context or set properties,
+unproven reassigned or escaped task/context state, repository-produced `IQueryable` values, computed context or set properties other than direct Set getters,
 custom lookalike APIs, query construction, `AsAsyncEnumerable()` alone, per-item context factories, and selector
 fan-out over statically empty or singleton sources, including fixed-size arrays. LC036 continues to own `Task.Run`,
 `Parallel`, `Thread`, thread-pool, and timer capture diagnostics.

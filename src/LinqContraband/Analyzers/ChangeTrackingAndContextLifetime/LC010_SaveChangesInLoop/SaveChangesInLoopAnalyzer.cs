@@ -60,7 +60,9 @@ public sealed partial class SaveChangesInLoopAnalyzer : DiagnosticAnalyzer
     /// <summary>Set on a diagnostic reported on a helper call, which the code fix does not move.</summary>
     internal const string HelperCallProperty = "HelperCall";
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {

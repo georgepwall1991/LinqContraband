@@ -4,15 +4,15 @@ Roslyn analyzer + code-fix package for EF Core LINQ performance and safety (`Lin
 
 ## Build and test
 
-The SessionStart hook (`.claude/hooks/session-start.sh`) installs the .NET 10 SDK from the Ubuntu archive and restores packages, because the sandbox cannot reach Microsoft's download host. Only the net10.0 runtime is installed, so always pass `-f net10.0` to `dotnet test`; CI covers net8.0 and net9.0.
+The SessionStart hook (`.claude/hooks/session-start.sh`) requests the .NET 11 SDK and .NET 10 runtime from the Ubuntu archive and restores packages. CI also covers net8.0 and net9.0.
 
 ```bash
 dotnet build                                                        # ~20s
-dotnet test --no-build -f net10.0                                   # full suite, ~2 min
-dotnet test --no-build -f net10.0 --filter "FullyQualifiedName~LC044"
+dotnet test --no-build -f net11.0                                   # full suite, ~2 min
+dotnet test --no-build -f net11.0 --filter "FullyQualifiedName~LC044"
 dotnet run --project tools/RuleCatalogDocGenerator/RuleCatalogDocGenerator.csproj -- --check   # --write to regenerate docs/rule-catalog.md
 dotnet run --project tools/NPlusOneBenchmark/NPlusOneBenchmark.csproj -- --check   # --write to regenerate tools/NPlusOneBenchmark/results.md and the summary on docs/ef-core-n-plus-one-query-detector.md
-dotnet run --project tools/SampleDiagnosticsVerifier/SampleDiagnosticsVerifier.csproj --configuration Release -- --frameworks net8.0 net9.0 net10.0
+dotnet run --project tools/SampleDiagnosticsVerifier/SampleDiagnosticsVerifier.csproj --configuration Release -- --frameworks net8.0 net9.0 net10.0 net11.0
 python3 scripts/release_info.py check                               # csproj Version has a CHANGELOG section
 scripts/check-links.sh _site      # docs + help-link check (links.yml); first: gem install github-pages && jekyll build -s docs -d _site/LinqContraband
 ```

@@ -172,4 +172,12 @@ namespace TestApp
 
         await VerifyCS.VerifyAnalyzerAsync(test);
     }
+
+    [Theory]
+    [InlineData("Reverse")]
+    [InlineData("AsQueryable")]
+    public Task TransparentOperations_DiscardProviderSortOnly(string name) =>
+        VerifyCS.VerifyAnalyzerAsync(Wrap(
+            "var a = db.Orders.OrderBy(o => o.Id)." + name + "().{|LC050:Distinct|}();" +
+            "var b = cached.AsQueryable().OrderBy(o => o.Id)." + name + "().Distinct();"));
 }

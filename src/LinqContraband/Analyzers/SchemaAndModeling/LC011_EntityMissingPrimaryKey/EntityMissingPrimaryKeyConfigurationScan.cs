@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
@@ -121,9 +122,9 @@ public sealed partial class EntityMissingPrimaryKeyAnalyzer
 
                 var methodName = invocation.Expression switch
                 {
-                    MemberAccessExpressionSyntax access => access.Name.Identifier.Text,
-                    IdentifierNameSyntax identifier => identifier.Identifier.Text,
-                    GenericNameSyntax generic => generic.Identifier.Text,
+                    MemberAccessExpressionSyntax access => access.Name.Identifier.ValueText,
+                    IdentifierNameSyntax identifier => identifier.Identifier.ValueText,
+                    GenericNameSyntax generic => generic.Identifier.ValueText,
                     _ => null
                 };
                 if (methodName == null)
@@ -258,7 +259,7 @@ public sealed partial class EntityMissingPrimaryKeyAnalyzer
     private static bool IsModelConfigurationBuilderType(ITypeSymbol type)
     {
         if (type is INamedTypeSymbol { Name: "ModelBuilder" } namedType &&
-            namedType.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+            namedType.ContainingNamespace.IsEfCoreRoot())
         {
             return true;
         }

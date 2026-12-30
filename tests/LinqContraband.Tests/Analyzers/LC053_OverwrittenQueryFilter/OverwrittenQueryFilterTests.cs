@@ -79,6 +79,35 @@ namespace TestApp
     private static DiagnosticResult CrossMember() => VerifyCS.Diagnostic(OverwrittenQueryFilterAnalyzer.CrossMemberRule);
 
     [Fact]
+    public async Task IndependentContextModels_CanReuseTheSameEntity()
+    {
+        await VerifyCS.VerifyAnalyzerAsync(EfCoreMock + @"
+namespace Microsoft.EntityFrameworkCore
+{
+    public class DbContext { protected virtual void OnModelCreating(ModelBuilder b) { } }
+}
+namespace TestApp
+{
+    using Microsoft.EntityFrameworkCore;
+    class First : DbContext
+    {
+        protected override void OnModelCreating(ModelBuilder b) =>
+            b.Entity<Blog>().HasQueryFilter(row => row.TenantId == 1);
+    }
+    class Second : DbContext
+    {
+        protected override void OnModelCreating(ModelBuilder b) =>
+            b.Entity<Blog>().HasQueryFilter(row => !row.IsDeleted);
+    }
+    class Third : DbContext
+    {
+        protected override void OnModelCreating(ModelBuilder b) =>
+            b.Entity<Blog>().HasQueryFilter(""tenant"", row => row.TenantId == 2);
+    }
+}");
+    }
+
+    [Fact]
     public async Task TwoUnnamedFiltersOnOneEntity_ReportsBoth()
     {
         await VerifyCS.VerifyAnalyzerAsync(Wrap(@"

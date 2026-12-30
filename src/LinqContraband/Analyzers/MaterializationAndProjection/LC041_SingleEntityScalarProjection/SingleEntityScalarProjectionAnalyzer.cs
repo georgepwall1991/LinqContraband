@@ -66,7 +66,9 @@ public sealed partial class SingleEntityScalarProjectionAnalyzer : DiagnosticAna
         Description,
         helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC041_SingleEntityScalarProjection.html");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {

@@ -144,6 +144,9 @@ public sealed class RuleCatalogDescriptorTests
             );
 
             var analyzer = (DiagnosticAnalyzer)Activator.CreateInstance(analyzerType!)!;
+            // Roslyn queries this property repeatedly during registration and execution.
+            Assert.True(analyzer.SupportedDiagnostics.Equals(analyzer.SupportedDiagnostics),
+                $"{rule.Id} should reuse its immutable descriptor array.");
             var matchingDescriptors = analyzer
                 .SupportedDiagnostics.Where(descriptor => descriptor.Id == rule.Id)
                 .ToArray();

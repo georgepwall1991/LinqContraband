@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Text;
 using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
@@ -9,11 +8,6 @@ namespace LinqContraband.Analyzers.LC031_UnboundedQueryMaterialization;
 
 public sealed partial class UnboundedQueryMaterializationAnalyzer
 {
-    private const string ParameterToken = "?";
-    private const string NumberToken = "#";
-    private const string OpenParenToken = "(";
-    private const string CountGroupToken = "(#)";
-
     /// <summary>
     /// <c>FromSql</c>/<c>FromSqlRaw</c>/<c>FromSqlInterpolated</c> over constant SQL that limits rows at the outer level
     /// (<c>LIMIT n</c>, <c>TOP n</c>, <c>FETCH FIRST/NEXT n ROWS</c>). A limit inside parentheses (a subquery or CTE body),
@@ -75,99 +69,151 @@ public sealed partial class UnboundedQueryMaterializationAnalyzer
         return true;
     }
 
+    private enum SqlToken
+    {
+        End, Invalid, Other, Open, Close, Comma, Semicolon, Number, Decimal, Parameter, Group,
+        Plus, Minus, Limit, Offset, For, Top, Percent, With, Ties, Fetch, Direction, Rows, SetOperator
+    }
+
     private static bool HasOuterRowLimit(string sql)
     {
-        var tokens = TokenizeOuterSql(sql);
-        if (tokens == null)
-            return false;
-
+        var i = 0;
         var limited = false;
-        for (var i = 0; i < tokens.Count; i++)
+        while (true)
         {
-            switch (tokens[i])
+            var token = ReadOuter(sql, ref i);
+            // Only look ahead for TOP and FETCH. Still check the whole tail for set
+            // operators and unbalanced text, even after finding a plausible bound.
+            var lookahead = i;
+            switch (token)
             {
-                case "UNION" or "INTERSECT" or "EXCEPT" or "MINUS":
+                case SqlToken.End:
+                    return limited;
+                case SqlToken.Invalid or SqlToken.SetOperator:
                     return false;
+                case SqlToken.Semicolon:
+                    return limited && ReadOuter(sql, ref i) == SqlToken.End;
 
-                // LIMIT offset, count (MySQL, SQLite): the count comes second, and SQLite reads a negative one as
-                // no limit.
-                case "LIMIT" when IsRowCount(tokens, i + 1, allowParen: false) &&
-                                  (TokenAt(tokens, i + 2) != "," || IsRowCount(tokens, i + 3, allowParen: false)):
+                case SqlToken.Limit:
+                    if (!ReadLimit(sql, ref i))
+                        return false;
                     limited = true;
                     break;
 
-                case "TOP" when IsRowCount(tokens, i + 1, allowParen: true) && TokenAt(tokens, i + 2) != "PERCENT" &&
-                                !IsWithTies(tokens, i + 2):
-                    limited = true;
-                    break;
-
-                case "FETCH" when TokenAt(tokens, i + 1) is "FIRST" or "NEXT":
-                {
-                    var next = i + 2;
-                    if (IsRowCount(tokens, next, allowParen: true))
-                        next++;
-
-                    if (TokenAt(tokens, next) is "ROW" or "ROWS" && !IsWithTies(tokens, next + 1))
+                case SqlToken.Top:
+                    if (IsCount(ReadOuter(sql, ref lookahead)) && !IsUnboundedModifier(sql, lookahead))
                         limited = true;
-
                     break;
-                }
+
+                case SqlToken.Fetch:
+                    if (ReadOuter(sql, ref lookahead) != SqlToken.Direction)
+                        break;
+                    var next = ReadOuter(sql, ref lookahead);
+                    if (IsCount(next))
+                        next = ReadOuter(sql, ref lookahead);
+                    if (next == SqlToken.Rows && !IsUnboundedModifier(sql, lookahead))
+                        limited = true;
+                    break;
             }
         }
-
-        return limited;
     }
 
-    // WITH TIES adds every row that ties with the last one, which can be the whole table.
-    private static bool IsWithTies(List<string> tokens, int index) =>
-        TokenAt(tokens, index) == "WITH" && TokenAt(tokens, index + 1) == "TIES";
+    private static bool IsCount(SqlToken token) =>
+        token is SqlToken.Number or SqlToken.Decimal or SqlToken.Parameter or SqlToken.Group;
 
-    private static string? TokenAt(List<string> tokens, int index) =>
-        index < tokens.Count ? tokens[index] : null;
-
-    private static bool IsRowCount(List<string> tokens, int index, bool allowParen) =>
-        TokenAt(tokens, index) is NumberToken or ParameterToken ||
-        allowParen && TokenAt(tokens, index) == CountGroupToken;
-
-    // (10), (@n), ({0}) or ($1): a parenthesized count that is a single number or parameter, not an expression.
-    private static bool IsSimpleCountGroup(string sql, int open)
+    private static bool IsUnboundedModifier(string sql, int i)
     {
-        var close = sql.IndexOf(')', open + 1);
-        if (close < 0)
+        var token = ReadOuter(sql, ref i);
+        return token == SqlToken.Percent || token == SqlToken.With && ReadOuter(sql, ref i) == SqlToken.Ties;
+    }
+
+    // SQLite treats a negative count as unlimited. Check the entire expression,
+    // including the second operand in LIMIT offset, count, before accepting it.
+    private static bool ReadLimit(string sql, ref int i)
+    {
+        var count = ReadOuter(sql, ref i);
+        if (!IsCount(count))
             return false;
-
-        var content = sql.Substring(open + 1, close - open - 1).Trim();
-        if (content.Length == 0)
-            return false;
-
-        var start = 0;
-        if (content[0] is '@' or ':' or '$' or '?')
-            start = 1;
-        else if (content[0] == '{' && content[content.Length - 1] == '}')
-            content = content.Substring(1, content.Length - 2);
-
-        if (start == content.Length)
-            return content == "?";
-
-        for (var i = start; i < content.Length; i++)
+        var end = i;
+        var tail = ReadOuter(sql, ref i);
+        if (tail == SqlToken.Comma)
         {
-            if (start == 0 ? !char.IsDigit(content[i]) : !IsWordChar(content[i]))
+            count = ReadOuter(sql, ref i);
+            if (!IsCount(count))
                 return false;
+            end = i;
+            tail = ReadOuter(sql, ref i);
         }
 
-        return true;
+        // Preserve simple literal bounds like 2+3. Do not evaluate parameters,
+        // compound expressions or arithmetic that could overflow.
+        if (count == SqlToken.Number && tail is SqlToken.Plus or SqlToken.Minus)
+        {
+            if (ReadOuter(sql, ref i) != SqlToken.Number ||
+                !TryReadInteger(sql, end, out var left) || !TryReadInteger(sql, i, out var right) ||
+                (tail == SqlToken.Plus ? left > long.MaxValue - right : left < right))
+                return false;
+            tail = ReadOuter(sql, ref i);
+        }
+
+        if (tail == SqlToken.Semicolon)
+            return ReadOuter(sql, ref i) == SqlToken.End;
+        return tail is SqlToken.End or SqlToken.Offset or SqlToken.For;
     }
 
-    /// <summary>
-    /// Upper-cased words, numbers (<c>#</c>), parameters (<c>?</c>) and parenthesized groups (<c>(</c>) at nesting depth
-    /// zero. Comments and quoted literals or identifiers are skipped. Returns null for unbalanced text.
-    /// </summary>
-    private static List<string>? TokenizeOuterSql(string sql)
+    private static bool TryReadInteger(string sql, int end, out long value)
     {
-        var tokens = new List<string>();
-        var depth = 0;
-        var i = 0;
+        var start = end;
+        while (start > 0 && sql[start - 1] is >= '0' and <= '9')
+            start--;
 
+        value = 0;
+        for (var i = start; i < end; i++)
+        {
+            var digit = sql[i] - '0';
+            if (value > (long.MaxValue - digit) / 10)
+                return false;
+            value = value * 10 + digit;
+        }
+
+        return start < end;
+    }
+
+    // Return one token per outer group. Only a single number or parameter
+    // qualifies as a count. Skip deeper groups iteratively, without recursion.
+    private static SqlToken ReadOuter(string sql, ref int i)
+    {
+        var token = ReadToken(sql, ref i);
+        if (token == SqlToken.Close)
+            return SqlToken.Invalid;
+        if (token != SqlToken.Open)
+            return token;
+
+        var depth = 1;
+        var singleCount = false;
+        var first = true;
+        while (depth > 0)
+        {
+            token = ReadToken(sql, ref i);
+            if (token is SqlToken.Invalid or SqlToken.End)
+                return SqlToken.Invalid;
+            if (token == SqlToken.Close)
+            {
+                depth--;
+                continue;
+            }
+
+            singleCount = first && IsCount(token);
+            first = false;
+            if (token == SqlToken.Open)
+                depth++;
+        }
+
+        return singleCount ? SqlToken.Group : SqlToken.Other;
+    }
+
+    private static SqlToken ReadToken(string sql, ref int i)
+    {
         while (i < sql.Length)
         {
             var c = sql[i];
@@ -190,7 +236,7 @@ public sealed partial class UnboundedQueryMaterializationAnalyzer
                 while (commentDepth > 0)
                 {
                     if (i + 1 >= sql.Length)
-                        return null;
+                        return SqlToken.Invalid;
                     if (sql[i] == '/' && sql[i + 1] == '*')
                     {
                         commentDepth++;
@@ -217,7 +263,7 @@ public sealed partial class UnboundedQueryMaterializationAnalyzer
                 while (true)
                 {
                     if (i >= sql.Length)
-                        return null;
+                        return SqlToken.Invalid;
                     // MySQL escapes a quote with a backslash. Elsewhere a trailing backslash is literal, and reading it
                     // as an escape can only leave the text unbalanced, so the limit is not trusted.
                     if (sql[i] == '\\' && close != ']')
@@ -242,91 +288,118 @@ public sealed partial class UnboundedQueryMaterializationAnalyzer
                 }
 
                 i++;
-                if (depth == 0)
-                    tokens.Add("'");
-                continue;
+                return SqlToken.Other;
             }
 
-            if (c == '(')
+            if (c == '$' && TryGetDollarQuoteLength(sql, i, out var length))
             {
-                if (depth == 0)
-                    tokens.Add(IsSimpleCountGroup(sql, i) ? CountGroupToken : OpenParenToken);
-                depth++;
-                i++;
-                continue;
-            }
-
-            if (c == ')')
-            {
-                depth--;
-                if (depth < 0)
-                    return null;
-                i++;
-                continue;
-            }
-
-            if (c == '$' && TryGetDollarQuoteTag(sql, i, out var tag))
-            {
-                // PostgreSQL dollar-quoted literal: $$...$$ or $tag$...$tag$.
-                var end = sql.IndexOf(tag, i + tag.Length, StringComparison.Ordinal);
-                if (end < 0)
-                    return null;
-                i = end + tag.Length;
-                if (depth == 0)
-                    tokens.Add("'");
-                continue;
-            }
-
-            var start = i;
-            if (c is '@' or ':' or '$' or '{' or '?')
-            {
-                i++;
-                if (c == '{')
+                var start = i;
+                i += length;
+                while (i <= sql.Length - length)
                 {
-                    while (i < sql.Length && sql[i] != '}')
-                        i++;
+                    var candidate = sql.IndexOf('$', i);
+                    if (candidate < 0 || candidate > sql.Length - length)
+                        return SqlToken.Invalid;
+                    i = candidate;
+                    if (string.CompareOrdinal(sql, start, sql, i, length) == 0)
+                    {
+                        i += length;
+                        return SqlToken.Other;
+                    }
                     i++;
                 }
-                else
-                {
-                    while (i < sql.Length && IsWordChar(sql[i]))
-                        i++;
-                }
-
-                if (depth == 0)
-                    tokens.Add(ParameterToken);
-                continue;
+                return SqlToken.Invalid;
             }
 
-            if (char.IsDigit(c))
+            if (c == '{')
             {
-                while (i < sql.Length && (char.IsDigit(sql[i]) || sql[i] == '.'))
+                var start = ++i;
+                while (i < sql.Length && sql[i] is >= '0' and <= '9')
                     i++;
-                if (depth == 0)
-                    tokens.Add(NumberToken);
-                continue;
+                if (i == start || i == sql.Length || sql[i] != '}')
+                    return SqlToken.Invalid;
+                i++;
+                return SqlToken.Parameter;
+            }
+
+            if (c is '@' or ':' or '$' or '?')
+            {
+                var start = ++i;
+                while (i < sql.Length && IsWordChar(sql[i]))
+                    i++;
+                return i > start || c == '?' ? SqlToken.Parameter : SqlToken.Other;
+            }
+
+            if (c is >= '0' and <= '9')
+            {
+                do { i++; } while (i < sql.Length && sql[i] is >= '0' and <= '9');
+                // Keep a decimal together so TOP 100.0 PERCENT sees its modifier.
+                if (i < sql.Length && sql[i] == '.')
+                {
+                    i++;
+                    while (i < sql.Length && sql[i] is >= '0' and <= '9')
+                        i++;
+                    return SqlToken.Decimal;
+                }
+                return SqlToken.Number;
             }
 
             if (IsWordChar(c))
             {
+                var start = i++;
                 while (i < sql.Length && IsWordChar(sql[i]))
                     i++;
-                if (depth == 0)
-                    tokens.Add(sql.Substring(start, i - start).ToUpperInvariant());
-                continue;
+                return Keyword(sql, start, i - start);
             }
 
-            if (!char.IsWhiteSpace(c) && depth == 0)
-                tokens.Add(c.ToString());
             i++;
+            if (char.IsWhiteSpace(c))
+                continue;
+
+            return c switch
+            {
+                '(' => SqlToken.Open,
+                ')' => SqlToken.Close,
+                ',' => SqlToken.Comma,
+                ';' => SqlToken.Semicolon,
+                '+' => SqlToken.Plus,
+                '-' => SqlToken.Minus,
+                _ => SqlToken.Other
+            };
         }
 
-        return depth == 0 ? tokens : null;
+        return SqlToken.End;
     }
 
-    private static bool TryGetDollarQuoteTag(string sql, int start, out string tag)
+    private static SqlToken Keyword(string sql, int start, int length)
     {
-        tag = "";
+        bool Is(string word) => length == word.Length &&
+            string.Compare(sql, start, word, 0, length, StringComparison.OrdinalIgnoreCase) == 0;
+
+        return length switch
+        {
+            3 when Is("TOP") => SqlToken.Top,
+            3 when Is("FOR") => SqlToken.For,
+            3 when Is("ROW") => SqlToken.Rows,
+            4 when Is("ROWS") => SqlToken.Rows,
+            4 when Is("WITH") => SqlToken.With,
+            4 when Is("TIES") => SqlToken.Ties,
+            4 when Is("NEXT") => SqlToken.Direction,
+            5 when Is("FIRST") => SqlToken.Direction,
+            5 when Is("FETCH") => SqlToken.Fetch,
+            5 when Is("LIMIT") => SqlToken.Limit,
+            6 when Is("OFFSET") => SqlToken.Offset,
+            7 when Is("PERCENT") => SqlToken.Percent,
+            5 when Is("UNION") || Is("MINUS") => SqlToken.SetOperator,
+            6 when Is("EXCEPT") => SqlToken.SetOperator,
+            9 when Is("INTERSECT") => SqlToken.SetOperator,
+            _ => SqlToken.Other
+        };
+    }
+
+    private static bool TryGetDollarQuoteLength(string sql, int start, out int length)
+    {
+        length = 0;
         var i = start + 1;
         if (i < sql.Length && char.IsDigit(sql[i]))
             return false; // $1 is a positional parameter.
@@ -337,7 +410,7 @@ public sealed partial class UnboundedQueryMaterializationAnalyzer
         if (i >= sql.Length || sql[i] != '$')
             return false;
 
-        tag = sql.Substring(start, i - start + 1);
+        length = i - start + 1;
         return true;
     }
 

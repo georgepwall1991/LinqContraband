@@ -56,7 +56,7 @@ public sealed partial class UnboundedQueryMaterializationAnalyzer
         var method = invocation.TargetMethod.ReducedFrom ?? invocation.TargetMethod;
         return method.Name == name &&
                method.ContainingType?.Name == "Queryable" &&
-               method.ContainingType.ContainingNamespace?.ToDisplayString() == "System.Linq";
+               method.ContainingType.ContainingNamespace.IsSystemLinq();
     }
 
     private static bool IsRowPreservingOperator(IMethodSymbol method)
@@ -188,5 +188,5 @@ public sealed partial class UnboundedQueryMaterializationAnalyzer
 
     private static bool IsGenericEnumerable(ITypeSymbol type) =>
         type is INamedTypeSymbol { Name: "IEnumerable", TypeArguments.Length: 1 } named &&
-        named.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic";
+        named.ContainingNamespace.IsGenericCollections();
 }

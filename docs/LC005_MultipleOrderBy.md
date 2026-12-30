@@ -88,6 +88,8 @@ dataflow proof to avoid noisy warnings.
 
 ## Analyzer Logic
 
+For a query rooted in a DbSet, the rule also follows Where, Select, Reverse, AsQueryable, tracking switches and query tags. These indirect resets require manual review because the intermediate result may no longer support ThenBy.
+
 ### ID: `LC005`
 ### Category: `Performance`
 ### Severity: `Warning`

@@ -42,7 +42,7 @@ public sealed partial class SaveChangesInLoopAnalyzer
     private static IOperation UnwrapConfigureAwait(IOperation value)
     {
         while (value is IInvocationOperation { TargetMethod.Name: "ConfigureAwait", Instance: { } instance } invocation &&
-               invocation.TargetMethod.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks")
+               invocation.TargetMethod.ContainingNamespace.IsSystemTasks())
         {
             value = instance.UnwrapConversions();
         }
@@ -106,7 +106,7 @@ public sealed partial class SaveChangesInLoopAnalyzer
     private static bool IsDbContextFactoryInterface(INamedTypeSymbol type)
     {
         return type.Name == "IDbContextFactory" &&
-               type.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore";
+               type.ContainingNamespace.IsEfCoreRoot();
     }
 
     /// <summary>

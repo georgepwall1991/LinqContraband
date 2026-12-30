@@ -76,9 +76,9 @@ LinqContraband follows the call from the loop to the query when it can read both
 
 - **Lambdas that run once per element.** `ids.Select(id => db.Customers.Find(id))`, `orders.ForEach(...)`,
   `Parallel.ForEach(...)` and `Task.WhenAll(ids.Select(...))` are loops written as expressions.
-- **Helper methods in the same project**, up to three calls deep, including a method passed as a method group
+- **Helper methods in the same project**, up to four calls deep, including a method passed as a method group
   (`ids.Select(LoadCustomer)`).
-- **Interfaces and virtual methods**, when every implementation in the project runs the query. If one of them is an
+- **Interfaces and virtual methods**, when a single assignment identifies the concrete repository or every possible implementation runs the query. With an unknown receiver, an
   in-memory or caching implementation, the call is ambiguous and stays quiet.
 - **Methods that return a query.** `repository.Query().Count(order => order.CustomerId == id)` in a loop is reported
   when `Query()` returns an EF Core query.
@@ -120,33 +120,32 @@ The benchmark has 154 cases: 105 proven N+1 and 49 proven safe.
 
 | Measure | Cases | Reported | Rate |
 | --- | ---: | ---: | ---: |
-| Proven N+1 cases that are reported (recall) | 105 | 91 | 86.7% |
-| Proven safe cases that are reported (false positives) | 49 | 3 | 6.1% |
+| Proven N+1 cases that are reported (recall) | 105 | 100 | 95.2% |
+| Proven safe cases that are reported (false positives) | 49 | 0 | 0.0% |
 
 Recall depends on what sits between the loop and the database call:
 
 | How the loop reaches the database | Proven N+1 | Reported | Recall |
 | --- | ---: | ---: | ---: |
-| Written in the loop body | 38 | 36 | 94.7% |
+| Written in the loop body | 38 | 38 | 100.0% |
 | In a lambda that runs once per element | 20 | 20 | 100.0% |
-| Through a helper method in the same project | 13 | 12 | 92.3% |
-| Through a method or parameter that hands over an `IQueryable` | 6 | 5 | 83.3% |
-| Through an interface | 9 | 8 | 88.9% |
+| Through a helper method in the same project | 13 | 13 | 100.0% |
+| Through a method or parameter that hands over an `IQueryable` | 6 | 6 | 100.0% |
+| Through an interface | 9 | 9 | 100.0% |
 | Through a virtual or abstract method | 3 | 3 | 100.0% |
-| Through a delegate | 3 | 0 | 0.0% |
+| Through a delegate | 3 | 3 | 100.0% |
 | Through a mediator | 3 | 3 | 100.0% |
-| On entities that come from, or go to, another method | 5 | 4 | 80.0% |
+| On entities that come from, or go to, another method | 5 | 5 | 100.0% |
 | Through another project (in a build) | 5 | 0 | 0.0% |
 
 <!-- n-plus-one-benchmark:end -->
 
 How to read the numbers:
 
-- The rules do not follow a delegate held in a variable or parameter or, in a build, a call into another project. A
-  mediator's `Send` is followed to the request's handler when the handler is in the same project. The scanner covers most of the cross-project cases.
-- The safe cases are the loops a pattern matcher gets wrong: batching, paging, retries, memoized lookups. The few that
-  are reported are reported on purpose, for example a `Find` per item that happens to hit entities the context already
-  tracks.
+- The package follows a directly assigned query lambda and a callback invoked inside a source helper's loop.
+  The scanner also covers all five calls across projects in this corpus.
+- The safe cases include batching, paging, retries, memoized lookups, a tracked Find and a single lazy read.
+  A cache can still be expensive when the number of distinct keys grows with the input.
 - The cases were written for this repository from code seen in real applications. The numbers show what the rules can
   and cannot follow. They are not comparable with another tool's benchmark, and they do not predict the share of N+1
   code found in your codebase.

@@ -48,8 +48,13 @@ Write cases from code you have seen in real applications. A case added only beca
 ## Reading the numbers
 
 - The headline recall depends on the mix of cases, so read the breakdown by `Via` first. It shows which layers the analyzers can see through.
-- LC045 reports a navigation read without a matching `Include`. That is what a lazy-load N+1 looks like, but it also reports reads that are not per element, and a few safe cases count against it for that reason.
-- Three safe cases are reported on purpose. `S13` memoizes a lookup in a dictionary: one query per distinct key is safe here only because regions are a fixed table, which the analyzer cannot know. `S14` calls `Find` for entities an earlier `Include` already tracks, so no query runs, but nothing in the loop proves that. `S17` reads a navigation on a single entity without an `Include`, which is one extra query on a lazy-loading context and a null reference without one.
-- The score is what the analyzer package reports in a build, one project at a time, so `CrossProject` cases stay missed here by construction. `LinqContraband.Scan` builds both projects and follows a per-item call into the other one: a scan of this project reports Q85, Q87, Q88 and W12 and stays quiet on S37. Q86, where the other project returns an `IQueryable` and the loop executes it, is the one it does not follow.
+- S13 caches results by region. The seed keeps the region count fixed. LC007 treats a matching cache lookup and write as memoization. Distinct keys can still grow with data in other applications.
+- S14 uses the same context and a conventional foreign key after a tracking Include. Custom key mappings or a global no-tracking default can change that behavior.
+- S17 reads one virtual navigation on a single entity with explicit lazy-loading proxy setup. A context without proxies still needs the LC045 missing-data warning.
+- The package sees only one project's source. The scanner also joins the external project's facts and covers Q85 through Q88 and W12. Building a query alone does not execute it. Q86 requires evidence of both the external EF factory and the caller's terminal operation.
 - The ground truth comes from EF Core 10 on SQLite. Nothing in the corpus depends on SQLite behaviour beyond the `SaveChanges` rule above.
 - The corpus was written for this repository. It shares no code with any other tool's benchmark, so its numbers are not comparable with theirs.
+
+### Standalone cross-project check
+
+Each benchmark run keeps the default report for an ordinary external assembly. A second pass compiles the same external source with [summary export](../../docs/LC007_NPlusOneLooper.md#helpers-in-another-project) enabled, emits a metadata-only reference, then reruns the standalone analyzers on the same corpus. The run fails if any case disagrees with SQLite or a warning falls outside the cases. This measures direct calls without invoking the scanner. It leaves the published baseline unchanged.

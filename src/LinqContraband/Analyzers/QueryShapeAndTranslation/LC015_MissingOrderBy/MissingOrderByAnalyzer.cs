@@ -57,7 +57,9 @@ public sealed partial class MissingOrderByAnalyzer : DiagnosticAnalyzer
         "OrderBy", "OrderByDescending", "ThenBy", "ThenByDescending"
     );
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule, MisplacedRule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule, MisplacedRule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {

@@ -74,7 +74,7 @@ public sealed partial class MixedTrackingAndNoTrackingAnalyzer
             {
                 if (current.Name == "DbSet" &&
                     current.TypeArguments.Length == 1 &&
-                    current.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore")
+                    current.ContainingNamespace.IsEfCoreRoot())
                 {
                     return current.TypeArguments[0];
                 }

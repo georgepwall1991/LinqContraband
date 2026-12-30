@@ -9,6 +9,26 @@ namespace LinqContraband.Analyzers.LC045_MissingInclude;
 
 public sealed partial class MissingIncludeAnalyzer
 {
+    // null means the call is not a switch. Treat an unknown mode as
+    // potentially tracked so a dynamic setting alone does not create a warning.
+    private static bool? TrackingSwitch(IInvocationOperation invocation)
+    {
+        if (invocation.TargetMethod.Name is "AsNoTracking" or "AsNoTrackingWithIdentityResolution")
+            return false;
+        if (invocation.TargetMethod.Name != "AsTracking")
+            return null;
+
+        foreach (var argument in invocation.Arguments)
+        {
+            // QueryTrackingBehavior.NoTracking and NoTrackingWithIdentityResolution.
+            if (argument.Parameter?.Type.Name == "QueryTrackingBehavior" &&
+                argument.Value.ConstantValue is { HasValue: true, Value: 1 or 2 })
+                return false;
+        }
+
+        return true;
+    }
+
     private sealed class QueryChainInfo
     {
         public QueryChainInfo(
@@ -124,10 +144,8 @@ public sealed partial class MissingIncludeAnalyzer
                     ignoresAutoIncludes = true;
 
                 // The last one in the chain decides.
-                if (methodName is "AsNoTracking" or "AsNoTrackingWithIdentityResolution")
-                    isNoTracking = true;
-                else if (methodName == "AsTracking")
-                    isNoTracking = false;
+                if (TrackingSwitch(invocation) is bool tracks)
+                    isNoTracking = !tracks;
 
                 if (methodName != "Include" && methodName != "ThenInclude")
                     continue;

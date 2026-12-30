@@ -122,6 +122,8 @@ namespace Microsoft.EntityFrameworkCore
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => null;
     }
 
+    public enum QueryTrackingBehavior { TrackAll, NoTracking, NoTrackingWithIdentityResolution }
+
     public static class EntityFrameworkQueryableExtensions
     {
         public static IQueryable<TEntity> Include<TEntity>(
@@ -150,6 +152,7 @@ namespace Microsoft.EntityFrameworkCore
             System.Threading.CancellationToken cancellationToken = default) => Task.CompletedTask;
         public static IQueryable<T> AsNoTracking<T>(this IQueryable<T> source) => source;
         public static IQueryable<T> AsTracking<T>(this IQueryable<T> source) => source;
+        public static IQueryable<T> AsTracking<T>(this IQueryable<T> source, QueryTrackingBehavior mode) => source;
         public static IQueryable<T> AsSplitQuery<T>(this IQueryable<T> source) => source;
         public static IQueryable<T> AsSingleQuery<T>(this IQueryable<T> source) => source;
         public static IQueryable<T> AsNoTrackingWithIdentityResolution<T>(this IQueryable<T> source) => source;

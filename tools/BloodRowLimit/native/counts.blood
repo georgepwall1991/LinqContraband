@@ -1,0 +1,24 @@
+namespace rowlimit
+
+// Count and LongCount are non-negative. Classify comparisons equivalent to
+// Any (1) or !Any (-1). Other predicates need the actual cardinality (0).
+@export("count_existence")
+pub fn count_existence(op: [u8], threshold: i32, reversed: i32) -> i32 {
+    if op.eq("==") && threshold == 0 { return -1 }
+    if op.eq("!=") && threshold == 0 { return 1 }
+    let greater = if reversed == 0 { op.eq(">") } else { op.eq("<") }
+    let less = if reversed == 0 { op.eq("<") } else { op.eq(">") }
+    let at_least = if reversed == 0 { op.eq(">=") } else { op.eq("<=") }
+    let at_most = if reversed == 0 { op.eq("<=") } else { op.eq(">=") }
+    if (threshold == 0 && greater) || (threshold == 1 && at_least) { return 1 }
+    if (threshold == 0 && at_most) || (threshold == 1 && less) { return -1 }
+    0
+}
+
+test "existence depends on orientation and threshold" {
+    assert count_existence("<=", 0, 0) == -1
+    assert count_existence(">", 1, 1) == -1
+    assert count_existence(">", 1, 0) == 0
+    assert count_existence("!=", 0, 1) == 1
+    assert count_existence("==", 1, 0) == 0
+}

@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Threading;
+using LinqContraband.CrossProject;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -22,6 +23,9 @@ internal static partial class NPlusOneLooperAnalysis
         NPlusOneLooperHelperCache cache,
         CancellationToken cancellationToken)
     {
+        if (ConcreteImplementation(invocation, cancellationToken) is { } implementation)
+            return ImmutableArray.Create(implementation.OriginalDefinition);
+
         var handlers = GetMediatorHandlerTargets(invocation, cache, cancellationToken);
         if (!handlers.IsEmpty)
             return handlers;
@@ -50,7 +54,15 @@ internal static partial class NPlusOneLooperAnalysis
 
         if (!isVirtual)
         {
-            return method.IsAbstract || method.DeclaringSyntaxReferences.Length == 0
+            if (method.DeclaringSyntaxReferences.Length == 0)
+            {
+                // An opted-in reference carries facts but no bodies. Include factories here
+                // as well so the scanner does not duplicate the caller's terminal diagnostic.
+                return NPlusOneMetadata.HasSummary(method)
+                    ? ImmutableArray.Create(method)
+                    : ImmutableArray<IMethodSymbol>.Empty;
+            }
+            return method.IsAbstract
                 ? ImmutableArray<IMethodSymbol>.Empty
                 : ImmutableArray.Create(method);
         }

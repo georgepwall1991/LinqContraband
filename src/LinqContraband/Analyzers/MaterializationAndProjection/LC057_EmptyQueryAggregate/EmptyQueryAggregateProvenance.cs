@@ -338,7 +338,7 @@ public sealed partial class EmptyQueryAggregateAnalyzer
             var original = method.ReducedFrom ?? method;
             return original.Name == "AsQueryable" &&
                    original.ContainingType is { Name: "Queryable" } containingType &&
-                   containingType.ContainingNamespace?.ToDisplayString() == "System.Linq";
+                   containingType.ContainingNamespace.IsSystemLinq();
         }
 
         private static bool IsLibraryQueryOperator(IMethodSymbol method)

@@ -31,7 +31,9 @@ public sealed partial class FindInsteadOfFirstOrDefaultAnalyzer : DiagnosticAnal
         "FirstOrDefaultAsync", "SingleOrDefaultAsync"
     );
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {

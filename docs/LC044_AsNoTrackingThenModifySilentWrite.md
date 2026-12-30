@@ -47,7 +47,7 @@ db.Users.Update(user);     // or db.Entry(user).State = EntityState.Modified;
 db.SaveChanges();
 ```
 
-`Attach` is safe only before the mutation, because EF then snapshots the original values and detects the later write:
+`Attach` alone is safe only before the mutation, because EF then snapshots the original values and detects the later write:
 ```csharp
 var user = db.Users.AsNoTracking().FirstOrDefault(u => u.Id == id);
 db.Attach(user);
@@ -55,7 +55,16 @@ user.Name = "New Name";
 db.SaveChanges();
 ```
 
-Calling `Attach` after changing `user.Name` snapshots the changed value as the baseline `Unchanged` state, so that write is still silently lost.
+Calling `Attach` after changing `user.Name` snapshots the changed value as the baseline `Unchanged` state, so that write is still silently lost unless you explicitly mark it for update. LC044 recognizes this straight-line sequence on the same context and property.
+
+```csharp
+user.Name = newName;
+db.Attach(user);
+db.Entry(user).Property(u => u.Name).IsModified = true;
+db.SaveChanges();
+```
+
+Marking a different property does not persist the name change. The analysis also accepts a constant property name. Intervening operations, aliases and conditional updates may still need review.
 
 ## Analyzer Logic
 

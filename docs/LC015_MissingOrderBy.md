@@ -85,6 +85,8 @@ For shapes where ordering genuinely does not matter (a one-shot bulk export, a `
 
 ## Analyzer Logic
 
+After Distinct, Union, Intersect, Except or Concat, order the result again before paging. A sort or page before the set operation does not establish an order for the new result.
+
 ### ID: `LC015`
 ### Category: `Reliability`
 ### Severity: `Warning`

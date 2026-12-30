@@ -17,6 +17,7 @@ public partial class SaveChangesInLoopSinglePassTests
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 
@@ -149,6 +150,11 @@ namespace Lookalike
                 break;
             }
         }")]
+    [InlineData(@"foreach (var id in ids.Take(1)) { db.SaveChanges(); }")]
+    [InlineData(@"foreach (var id in ids.Take(0).Prepend(5)) { db.SaveChanges(); }")]
+    [InlineData(@"foreach (var id in ids.Take(1).Select(x => x)) { await db.SaveChangesAsync(); }")]
+    [InlineData(@"foreach (var id in Enumerable.Range(count: 1, start: 3)) { db.SaveChanges(); }")]
+    [InlineData(@"foreach (var id in Enumerable.Empty<int>()) { db.SaveChanges(); }")]
     public Task SaveThatRunsAtMostOnce_IsQuiet(string body) =>
         VerifyCS.VerifyAnalyzerAsync(Program(body));
 
@@ -236,6 +242,9 @@ namespace Lookalike
                 }
             }
         }")]
+    [InlineData(@"foreach (var id in ids.Take(2)) { {|LC010:db.SaveChanges()|}; }")]
+    [InlineData(@"foreach (var id in ids.Take(1).Concat(ids)) { {|LC010:db.SaveChanges()|}; }")]
+    [InlineData(@"foreach (var outer in ids) foreach (var id in ids.Take(1)) { {|LC010:db.SaveChanges()|}; }")]
     public Task SaveThatCanRunAgain_StillReports(string body) =>
         VerifyCS.VerifyAnalyzerAsync(Program(body));
     [Theory]

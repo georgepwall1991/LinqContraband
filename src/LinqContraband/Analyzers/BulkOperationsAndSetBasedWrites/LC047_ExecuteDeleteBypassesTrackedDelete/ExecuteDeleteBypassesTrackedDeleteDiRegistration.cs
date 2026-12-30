@@ -242,7 +242,7 @@ internal sealed partial class TrackedDeletePipelineEvidence
     {
         return method.Name == "AddInterceptors" &&
                method.ContainingType.Name == "DbContextOptionsBuilder" &&
-               method.ContainingType.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore";
+               method.ContainingType.ContainingNamespace.IsEfCoreRoot();
     }
 
     private static bool ContainsDiRegistrationName(SyntaxNode node)

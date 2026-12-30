@@ -162,6 +162,10 @@ class Program
     [InlineData(@"if (db.Categories.Any()) { var max = db.Products.{|LC057:Max|}(p => p.Price); }")]
     // Cast to a non-nullable type is still non-nullable.
     [InlineData(@"var max = db.Products.{|LC057:Max|}(p => (long)p.Id);")]
+    [InlineData(@"if (!db.Products.Any()) return null; var max = db.Products.Where(p => p.Id > 5).{|LC057:Max|}(p => p.Price);")]
+    [InlineData(@"var q = db.Products.Select(p => p.Id); if (!await q.AnyAsync(ct)) return null; var min = await q.Where(x => x < 0).{|LC057:MinAsync|}(ct);")]
+    [InlineData(@"var max = db.Products.Select(p => p.Id).DefaultIfEmpty().Where(x => x > 0).{|LC057:Max|}();")]
+    [InlineData(@"if (!db.Products.Any()) return null; var max = db.Products.Skip(5).{|LC057:Max|}(p => p.Price);")]
     public async Task EfQueryShapes_Report(string body)
     {
         await VerifyCS.VerifyAnalyzerAsync(Wrap(body));
@@ -175,6 +179,11 @@ class Program
     [InlineData(@"var max = db.Products.Select(p => (decimal?)p.Price).Max();")]
     // Reference types are null on an empty query.
     [InlineData(@"var max = db.Products.Max(p => p.Name);")]
+    [InlineData(@"var max = db.Products.Select(p => p.Id).DefaultIfEmpty().Max();")]
+    [InlineData(@"var max = await db.Products.Select(p => p.Id).DefaultIfEmpty().MaxAsync(ct);")]
+    [InlineData(@"if (!db.Products.Where(p => p.Id > 0).Any()) return null; var max = db.Products.Where(p => p.Id > 0).Max(p => p.Price);")]
+    [InlineData(@"if (!db.Products.Where(p => p.Id > 0).Any()) return null; var max = db.Products.Max(p => p.Price);")]
+    [InlineData(@"if (!db.Products.Any(p => p.Id > 0)) return null; var max = db.Products.Where(p => p.Id > 0).Max(p => p.Price);")]
     // Sum returns zero.
     [InlineData(@"var sum = db.Products.Sum(p => p.Price);")]
     [InlineData(@"var sum = await db.Products.SumAsync(p => p.Price, ct);")]

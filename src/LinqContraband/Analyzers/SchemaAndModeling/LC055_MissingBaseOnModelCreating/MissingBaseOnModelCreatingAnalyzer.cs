@@ -42,7 +42,9 @@ public sealed class MissingBaseOnModelCreatingAnalyzer : DiagnosticAnalyzer
         Description,
         helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC055_MissingBaseOnModelCreating.html");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {
@@ -92,7 +94,7 @@ public sealed class MissingBaseOnModelCreatingAnalyzer : DiagnosticAnalyzer
         for (var depth = 0; current != null && depth < 16; depth++)
         {
             if (current.ContainingType.Name == "DbContext" &&
-                current.ContainingType.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore")
+                current.ContainingType.ContainingNamespace.IsEfCoreRoot())
             {
                 return false;
             }
@@ -141,6 +143,6 @@ public sealed class MissingBaseOnModelCreatingAnalyzer : DiagnosticAnalyzer
     private static bool IsModelBuilder(ITypeSymbol type)
     {
         return type.Name == "ModelBuilder" &&
-               type.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore";
+               type.ContainingNamespace.IsEfCoreRoot();
     }
 }

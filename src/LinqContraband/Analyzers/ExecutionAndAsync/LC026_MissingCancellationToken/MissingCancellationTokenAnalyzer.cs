@@ -26,7 +26,9 @@ public sealed partial class MissingCancellationTokenAnalyzer : DiagnosticAnalyze
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId, Title, MessageFormat, Category, DiagnosticSeverity.Info, true, Description, helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC026_MissingCancellationToken.html");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {
@@ -35,15 +37,12 @@ public sealed partial class MissingCancellationTokenAnalyzer : DiagnosticAnalyze
         context.RegisterOperationAction(AnalyzeInvocation, OperationKind.Invocation);
     }
 
-    private void AnalyzeInvocation(OperationAnalysisContext context)
+    private static void AnalyzeInvocation(OperationAnalysisContext context)
     {
         var invocation = (IInvocationOperation)context.Operation;
         var method = invocation.TargetMethod;
 
         if (!IsCandidateAsyncEfMethod(method, out var ctParameter))
-            return;
-
-        if (!HasUsableCancellationTokenInScope(context.Operation.SemanticModel, invocation.Syntax.SpanStart))
             return;
 
         var ctArgument = FindCancellationTokenArgument(invocation, ctParameter!);
@@ -52,7 +51,8 @@ public sealed partial class MissingCancellationTokenAnalyzer : DiagnosticAnalyze
             IsUsingDefault(ctArgument.Value) ||
             IsUsingCancellationTokenNone(ctArgument.Value) && ReportsExplicitNone(context.Options, invocation.Syntax.SyntaxTree))
         {
-            context.ReportDiagnostic(Diagnostic.Create(Rule, invocation.Syntax.GetLocation(), method.Name));
+            if (HasUsableCancellationTokenInScope(invocation.SemanticModel, invocation.Syntax.SpanStart))
+                context.ReportDiagnostic(Diagnostic.Create(Rule, invocation.Syntax.GetLocation(), method.Name));
         }
     }
 }

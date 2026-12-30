@@ -61,6 +61,10 @@ internal static partial class NPlusOneLooperAnalysis
         if (!TryMatchDatabaseExecution(invocation, cancellationToken, out var match))
             return null;
 
+        if (loop is IForEachLoopOperation each &&
+            (IsIncludedFind(invocation, each, cancellationToken) || IsCachedLookup(invocation, each, cancellationToken)))
+            return null;
+
         // The code fix rewrites a foreach over an EF query; it has no rewrite for a lambda.
         return loop != null
             ? new NPlusOneLoopMatch(match.PatternKind, match.MethodName, loop.GetLoopKind(), match.FixerEligible)

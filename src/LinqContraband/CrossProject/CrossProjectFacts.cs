@@ -22,6 +22,9 @@ internal static class CrossProjectFacts
     /// <summary><c>Q|method|query</c>: the method runs this query once per call.</summary>
     public const string RunsQuery = "Q";
 
+    /// <summary>R|method identifies a factory returning an EF query on every path.</summary>
+    public const string ReturnsQuery = "R";
+
     /// <summary><c>S|method|save</c>: the method saves once per call.</summary>
     public const string Saves = "S";
 

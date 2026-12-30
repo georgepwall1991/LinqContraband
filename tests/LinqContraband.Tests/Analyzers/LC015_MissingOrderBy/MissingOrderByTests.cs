@@ -560,4 +560,18 @@ namespace TestApp
         await VerifyCS.VerifyAnalyzerAsync(test, expected);
     }
 
+
+    [Theory]
+    [InlineData("Distinct()")]
+    [InlineData("Take(1).Distinct()")]
+    [InlineData("Skip(1).Distinct().Where(u => u.Id > 0)")]
+    [InlineData("Union(db.Set<User>())")]
+    [InlineData("Intersect(db.Set<User>())")]
+    [InlineData("Except(db.Set<User>())")]
+    [InlineData("Concat(db.Set<User>())")]
+    public Task SetOperation_ResetsOrder(string operation) =>
+        VerifyCS.VerifyAnalyzerAsync(Usings + MockNamespace +
+            "class C { void Run(DbContext db) { var q = db.Set<User>().OrderBy(u => u.Name)." +
+            operation + "; var a = q.{|#0:Take|}(3); var b = q.OrderBy(u => u.Id).Take(3); } }",
+            VerifyCS.Diagnostic(MissingOrderByAnalyzer.Rule).WithLocation(0).WithArguments("Take"));
 }

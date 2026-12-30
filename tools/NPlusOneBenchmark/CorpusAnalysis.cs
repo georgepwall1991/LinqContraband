@@ -27,7 +27,7 @@ internal static class CorpusAnalysis
     private const string ResourcePrefix = "Corpus/";
 
     /// <summary>Returns the N+1 rule ids reported inside each top-level corpus type, keyed by type name.</summary>
-    public static async Task<IReadOnlyDictionary<string, string[]>> AnalyzeAsync()
+    public static async Task<IReadOnlyDictionary<string, string[]>> AnalyzeAsync(bool withSummaries = false)
     {
         var parseOptions = new CSharpParseOptions(LanguageVersion.CSharp13);
         var benchmarkAssembly = typeof(CorpusAnalysis).Assembly;
@@ -49,6 +49,26 @@ internal static class CorpusAnalysis
             .Select(path => MetadataReference.CreateFromFile(path))
             .ToArray();
 
+        if (withSummaries)
+        {
+            // Generate a reference assembly, then discard the producer compilation and its syntax.
+            var external = typeof(External.ExternalQueries).Assembly;
+            int index = Array.FindIndex(references, r => r.FilePath == external.Location);
+            if (index < 0) throw new InvalidOperationException("External project reference missing");
+            var producer = CSharpCompilation.Create(external.GetName().Name,
+                [ParseResource(benchmarkAssembly, "ExternalRepository.cs", parseOptions),
+                 CSharpSyntaxTree.ParseText("""[assembly: System.Reflection.AssemblyMetadata("LinqContraband.ExportNPlusOne", "true")]""", parseOptions)],
+                references.Where((_, i) => i != index), new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            var generator = new LinqContraband.CrossProject.NPlusOneMetadata().AsSourceGenerator();
+            CSharpGeneratorDriver.Create(new[] { generator }, parseOptions: parseOptions)
+                .RunGeneratorsAndUpdateCompilation(producer, out var updated, out var generatorDiagnostics);
+            if (!generatorDiagnostics.IsEmpty) throw new InvalidOperationException(string.Join(Environment.NewLine, generatorDiagnostics));
+            using var image = new MemoryStream();
+            var result = updated.Emit(image, options: new Microsoft.CodeAnalysis.Emit.EmitOptions(metadataOnly: true, includePrivateMembers: false));
+            if (!result.Success) throw new InvalidOperationException(string.Join(Environment.NewLine, result.Diagnostics));
+            references[index] = MetadataReference.CreateFromImage(image.ToArray());
+        }
+
         var compilation = CSharpCompilation.Create(
             "NPlusOneBenchmark.CorpusUnderAnalysis",
             trees,
@@ -67,6 +87,7 @@ internal static class CorpusAnalysis
             .Where(type => !type.IsAbstract && typeof(DiagnosticAnalyzer).IsAssignableFrom(type))
             .Where(type => type.GetCustomAttribute<DiagnosticAnalyzerAttribute>() != null)
             .Select(type => (DiagnosticAnalyzer)Activator.CreateInstance(type)!)
+            .Where(analyzer => !withSummaries || analyzer.SupportedDiagnostics.Any(d => NPlusOneRuleIds.Contains(d.Id)))
             .ToImmutableArray();
 
         var diagnostics = await compilation

@@ -2225,7 +2225,7 @@ public sealed partial class ConcurrentDbContextOperationsAnalyzer
     {
         var constructor = objectCreation.Constructor;
         return constructor != null &&
-               constructor.ContainingNamespace?.ToString() == "System" &&
+               constructor.ContainingNamespace.IsSystemRoot() &&
                constructor.DeclaringSyntaxReferences.Length == 0;
     }
 
@@ -2889,7 +2889,7 @@ public sealed partial class ConcurrentDbContextOperationsAnalyzer
         var method = invocation.TargetMethod;
         return method.Name == methodName &&
                method.ContainingType.Name is "Task" or "ValueTask" &&
-               method.ContainingNamespace?.ToString() == "System.Threading.Tasks";
+               method.ContainingNamespace.IsSystemTasks();
     }
 
     private static bool IsReferenceAwaited(ILocalReferenceOperation reference)
@@ -3209,7 +3209,7 @@ public sealed partial class ConcurrentDbContextOperationsAnalyzer
         var method = invocation.TargetMethod;
         return method.Name == "FromResult" &&
                method.ContainingType.Name == "Task" &&
-               method.ContainingNamespace?.ToString() == "System.Threading.Tasks";
+               method.ContainingNamespace.IsSystemTasks();
     }
 
     private static bool TryGetContainingAwaitedWhenAll(
@@ -3705,14 +3705,14 @@ public sealed partial class ConcurrentDbContextOperationsAnalyzer
     {
         return invocation.TargetMethod.Name == "WhenAll" &&
                invocation.TargetMethod.ContainingType.Name == "Task" &&
-               invocation.TargetMethod.ContainingNamespace?.ToString() == "System.Threading.Tasks";
+               invocation.TargetMethod.ContainingNamespace.IsSystemTasks();
     }
 
     private static bool IsTaskWhenAny(IInvocationOperation invocation)
     {
         return invocation.TargetMethod.Name == "WhenAny" &&
                invocation.TargetMethod.ContainingType.Name == "Task" &&
-               invocation.TargetMethod.ContainingNamespace?.ToString() == "System.Threading.Tasks";
+               invocation.TargetMethod.ContainingNamespace.IsSystemTasks();
     }
 
     private static bool TaskWhenAnyHasExactlyOneInput(IInvocationOperation whenAny)
@@ -3795,7 +3795,7 @@ public sealed partial class ConcurrentDbContextOperationsAnalyzer
         var property = propertyReference.Property;
         return property.Name == "CompletedTask" &&
                property.ContainingType.Name == "Task" &&
-               property.ContainingNamespace?.ToString() == "System.Threading.Tasks";
+               property.ContainingNamespace.IsSystemTasks();
     }
 
     private static bool IsCancellationTokenNoneProperty(
@@ -3805,7 +3805,7 @@ public sealed partial class ConcurrentDbContextOperationsAnalyzer
         return property.Name == "None" &&
                property.IsStatic &&
                property.ContainingType.Name == "CancellationToken" &&
-               property.ContainingNamespace?.ToString() == "System.Threading";
+               property.ContainingNamespace.IsSystemThreading();
     }
 
     private static bool TaskCombinatorInputsAreDefinitelyNonNull(
@@ -7578,7 +7578,7 @@ public sealed partial class ConcurrentDbContextOperationsAnalyzer
     {
         return invocation.TargetMethod.Name == "Select" &&
                invocation.TargetMethod.ContainingType.Name == "Enumerable" &&
-               invocation.TargetMethod.ContainingNamespace?.ToString() == "System.Linq" &&
+               invocation.TargetMethod.ContainingNamespace.IsSystemLinq() &&
                invocation.Arguments.Length >= 2;
     }
 
@@ -7664,7 +7664,7 @@ public sealed partial class ConcurrentDbContextOperationsAnalyzer
 
         if (source is IInvocationOperation invocation &&
             invocation.TargetMethod.ContainingType.Name == "Enumerable" &&
-            invocation.TargetMethod.ContainingNamespace?.ToString() == "System.Linq")
+            invocation.TargetMethod.ContainingNamespace.IsSystemLinq())
         {
             if (invocation.TargetMethod.Name == "Empty" &&
                 invocation.Arguments.Length == 0)

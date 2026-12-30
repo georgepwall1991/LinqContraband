@@ -41,7 +41,9 @@ public sealed partial class EmptyQueryAggregateAnalyzer : DiagnosticAnalyzer
         Description,
         helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC057_EmptyQueryAggregate.html");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {
@@ -147,7 +149,7 @@ public sealed partial class EmptyQueryAggregateAnalyzer : DiagnosticAnalyzer
     {
         elementType = null!;
         if (type is INamedTypeSymbol { Name: "IQueryable", TypeArguments.Length: 1 } named &&
-            named.ContainingNamespace?.ToDisplayString() == "System.Linq")
+            named.ContainingNamespace.IsSystemLinq())
         {
             elementType = named.TypeArguments[0];
             return true;
@@ -188,7 +190,7 @@ public sealed partial class EmptyQueryAggregateAnalyzer : DiagnosticAnalyzer
                 {
                     Name: "Expression"
                 } converted &&
-                converted.ContainingNamespace?.ToDisplayString() == "System.Linq.Expressions")
+                converted.ContainingNamespace.IsLinqExpressions())
             {
                 return true;
             }

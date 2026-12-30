@@ -1,3 +1,4 @@
+using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 
 namespace LinqContraband.Analyzers.LC022_ToListInSelectProjection;
@@ -18,7 +19,7 @@ public sealed partial class ToListInSelectProjectionAnalyzer
         if (type is INamedTypeSymbol named &&
             named.IsGenericType &&
             named.Name == "IQueryable" &&
-            named.ContainingNamespace?.ToString() == "System.Linq")
+            named.ContainingNamespace.IsSystemLinq())
         {
             return named.TypeArguments.Length > 0 ? named.TypeArguments[0] : null;
         }
@@ -27,7 +28,7 @@ public sealed partial class ToListInSelectProjectionAnalyzer
         {
             if (iface.IsGenericType &&
                 iface.Name == "IQueryable" &&
-                iface.ContainingNamespace?.ToString() == "System.Linq" &&
+                iface.ContainingNamespace.IsSystemLinq() &&
                 iface.TypeArguments.Length > 0)
             {
                 return iface.TypeArguments[0];
@@ -42,7 +43,7 @@ public sealed partial class ToListInSelectProjectionAnalyzer
         if (type == null) return false;
 
         if (type is INamedTypeSymbol named && named.IsGenericType &&
-            named.Name == "IGrouping" && named.ContainingNamespace?.ToString() == "System.Linq")
+            named.Name == "IGrouping" && named.ContainingNamespace.IsSystemLinq())
         {
             return true;
         }
@@ -50,7 +51,7 @@ public sealed partial class ToListInSelectProjectionAnalyzer
         foreach (var iface in type.AllInterfaces)
         {
             if (iface.IsGenericType && iface.Name == "IGrouping" &&
-                iface.ContainingNamespace?.ToString() == "System.Linq")
+                iface.ContainingNamespace.IsSystemLinq())
             {
                 return true;
             }

@@ -24,6 +24,9 @@ internal static partial class NPlusOneLooperAnalysis
         out NPlusOneLoopMatch match)
     {
         var method = invocation.TargetMethod;
+        if (TryMatchIndirectExecution(invocation, cancellationToken, out match))
+            return true;
+
 
         if (method.Name is "Find" or "FindAsync" && method.ContainingType.IsDbSet())
         {

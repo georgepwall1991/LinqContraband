@@ -39,7 +39,9 @@ public sealed partial class AnyOverCountAnalyzer : DiagnosticAnalyzer
         Description,
         helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC003_AnyOverCount.html");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {
@@ -77,11 +79,11 @@ public sealed partial class AnyOverCountAnalyzer : DiagnosticAnalyzer
 
             var isSyncCount = (method.Name == "Count" || method.Name == "LongCount") &&
                               method.ContainingType.Name == "Queryable" &&
-                              method.ContainingNamespace?.ToString() == "System.Linq";
+                              method.ContainingNamespace.IsSystemLinq();
 
             var isAsyncCount = (method.Name == "CountAsync" || method.Name == "LongCountAsync") &&
                                method.ContainingType.Name == "EntityFrameworkQueryableExtensions" &&
-                               method.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore";
+                               method.ContainingNamespace.IsEfCoreRoot();
 
             if (isSyncCount || isAsyncCount)
             {

@@ -1,4 +1,3 @@
-using System.Linq;
 using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -8,7 +7,7 @@ namespace LinqContraband.Analyzers.LC026_MissingCancellationToken;
 
 public sealed partial class MissingCancellationTokenAnalyzer
 {
-    private bool IsCandidateAsyncEfMethod(IMethodSymbol method, out IParameterSymbol? cancellationTokenParameter)
+    private static bool IsCandidateAsyncEfMethod(IMethodSymbol method, out IParameterSymbol? cancellationTokenParameter)
     {
         cancellationTokenParameter = null;
 
@@ -18,35 +17,40 @@ public sealed partial class MissingCancellationTokenAnalyzer
         if (!IsEfCoreMethod(method))
             return false;
 
-        cancellationTokenParameter = method.Parameters.FirstOrDefault(IsCancellationTokenParameter);
-        return cancellationTokenParameter != null;
-    }
-
-    private static bool IsCancellationTokenParameter(IParameterSymbol parameter)
-    {
-        return IsCancellationTokenType(parameter.Type);
+        foreach (var parameter in method.Parameters)
+        {
+            if (!IsCancellationTokenType(parameter.Type)) continue;
+            cancellationTokenParameter = parameter;
+            return true;
+        }
+        return false;
     }
 
     private static IArgumentOperation? FindCancellationTokenArgument(
         IInvocationOperation invocation,
         IParameterSymbol cancellationTokenParameter)
     {
-        return invocation.Arguments.FirstOrDefault(argument =>
-            SymbolEqualityComparer.Default.Equals(argument.Parameter, cancellationTokenParameter));
+        foreach (var argument in invocation.Arguments)
+            if (SymbolEqualityComparer.Default.Equals(argument.Parameter, cancellationTokenParameter))
+                return argument;
+        return null;
     }
 
-    private bool IsEfCoreMethod(IMethodSymbol method)
+    private static bool IsEfCoreMethod(IMethodSymbol method)
     {
-        var ns = method.ContainingNamespace?.ToString();
-        return ns != null &&
-               (ns.StartsWith("Microsoft.EntityFrameworkCore", System.StringComparison.Ordinal) ||
-                ns.StartsWith("System.Data.Entity", System.StringComparison.Ordinal));
+        for (var ns = method.ContainingNamespace; ns is { IsGlobalNamespace: false }; ns = ns.ContainingNamespace)
+        {
+            if (ns.IsEfCoreRoot() ||
+                ns is { Name: "Entity", ContainingNamespace: { Name: "Data", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } })
+                return true;
+        }
+        return false;
     }
 
     private static bool IsCancellationTokenType(ITypeSymbol type)
     {
         return type.Name == "CancellationToken" &&
-               type.ContainingNamespace?.ToString() == "System.Threading";
+               type.ContainingNamespace.IsSystemThreading();
     }
 
     private static bool IsUsingDefault(IOperation operation)

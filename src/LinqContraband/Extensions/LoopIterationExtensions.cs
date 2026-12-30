@@ -63,7 +63,9 @@ public static partial class AnalysisExtensions
     }
 
     /// <summary>
-    /// The sequence is written out where it is used: an array with an initializer (<c>new[] { a, b }</c>), a
+    /// A LINQ sequence with a constant cap of at most one cannot cause repeated work,
+    /// whether enumerated by foreach or a per-element callback. Also accept a
+    /// sequence written out where it is used: an array with an initializer (<c>new[] { a, b }</c>), a
     /// collection built from added items alone (<c>new List&lt;int&gt; { 1, 2 }</c>, with no constructor argument or
     /// member initializer that could carry data), or the values or names of an enum, also behind <c>Cast&lt;T&gt;()</c>. A local counts when
     /// its one assignment in the method is such an array or enum call: an array cannot grow afterwards, a list can.
@@ -71,7 +73,7 @@ public static partial class AnalysisExtensions
     public static bool IsSequenceFixedInSource(this IOperation sequence, CancellationToken cancellationToken = default)
     {
         var current = UnwrapEnumCast(sequence.UnwrapConversions());
-        if (IsInlineArrayOrEnumValues(current))
+        if (IsInlineArrayOrEnumValues(current) || IsSingleItemLinqSequence(current))
             return true;
 
         if (current is IObjectCreationOperation { Arguments.Length: 0, Initializer: { } initializer })
@@ -286,6 +288,67 @@ public static partial class AnalysisExtensions
     private static bool IsNestedFunction(SyntaxNode node)
     {
         return node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax;
+    }
+
+    // Walk backwards with the largest input that still yields at most one item.
+    // Skip relaxes the bound, Append tightens it. Several int counts can accumulate.
+    private static bool IsSingleItemLinqSequence(IOperation sequence)
+    {
+        long remaining = 1;
+        while (sequence is IInvocationOperation call)
+        {
+            var method = call.TargetMethod.ReducedFrom ?? call.TargetMethod;
+            if (method.ContainingType is not
+                {
+                    Name: "Enumerable" or "Queryable",
+                    ContainingNamespace: { Name: "Linq", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } }
+                })
+                return false;
+
+            if (method.Name == "Empty")
+                return true;
+            if (method.Name is "Append" or "Prepend")
+            {
+                if (remaining == 0)
+                    return false;
+                remaining--;
+            }
+            else if (method.Name == "DefaultIfEmpty")
+            {
+                if (remaining == 0)
+                    return false;
+            }
+            else if (method.Name is not ("Where" or "Select" or "Skip" or "SkipLast" or
+                "Take" or "TakeLast" or "Repeat" or "Range" or "Distinct" or "OrderBy" or
+                "OrderByDescending" or "ThenBy" or "ThenByDescending" or "Reverse" or "AsQueryable" or
+                "AsEnumerable" or "ToList" or "ToArray"))
+                return false;
+
+            // Named arguments can put the predicate or count before the source.
+            IOperation? source = null;
+            foreach (var argument in call.Arguments)
+            {
+                if (argument.Parameter?.Ordinal == 0)
+                    source = argument.Value.UnwrapConversions();
+                else if (argument.Parameter?.Name == "count" &&
+                         argument.Value.ConstantValue is { HasValue: true, Value: int count })
+                {
+                    if (method.Name is "Skip" or "SkipLast")
+                    {
+                        if (count > 0) remaining += count;
+                    }
+                    else if (count <= remaining)
+                        return true;
+                }
+            }
+            if (method.Name is "Range" or "Repeat")
+                return false;
+            if (source == null)
+                return false;
+            sequence = source;
+        }
+
+        return false;
     }
 
     private static bool IsZeroOrOneValueContainer(ITypeSymbol? type)

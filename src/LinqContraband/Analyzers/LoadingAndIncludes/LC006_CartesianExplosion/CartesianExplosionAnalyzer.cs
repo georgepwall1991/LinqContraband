@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using LinqContraband.Catalog;
+using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
@@ -39,7 +40,9 @@ public sealed partial class CartesianExplosionAnalyzer : DiagnosticAnalyzer
         Description,
         helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC006_CartesianExplosion.html");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {
@@ -75,6 +78,6 @@ public sealed partial class CartesianExplosionAnalyzer : DiagnosticAnalyzer
     private static bool IsRelevantQueryOperator(IMethodSymbol method)
     {
         return method.Name is "Include" or "ThenInclude" or "AsSplitQuery" or "AsSingleQuery" &&
-               method.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore";
+               method.ContainingNamespace.IsEfCoreRoot();
     }
 }

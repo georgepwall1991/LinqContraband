@@ -37,7 +37,9 @@ public sealed partial class DbContextInSingletonAnalyzer : DiagnosticAnalyzer
         helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC030_DbContextInSingleton.html",
         customTags: WellKnownDiagnosticTags.CompilationEnd);
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {

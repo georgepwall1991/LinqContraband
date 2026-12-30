@@ -195,7 +195,7 @@ public sealed partial class MissingAsNoTrackingAnalyzer
                invocation.Arguments.Length > 0 &&
                invocation.Arguments[0] == argument &&
                method.ContainingType?.Name == "Enumerable" &&
-               method.ContainingNamespace?.ToDisplayString() == "System.Linq";
+               method.ContainingNamespace.IsSystemLinq();
     }
 
     private static bool ContainsType(ITypeSymbol? type, ITypeSymbol target)

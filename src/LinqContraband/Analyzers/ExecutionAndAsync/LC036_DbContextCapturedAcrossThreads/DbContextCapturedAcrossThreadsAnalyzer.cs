@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using LinqContraband.Catalog;
+using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
@@ -29,7 +30,9 @@ public sealed partial class DbContextCapturedAcrossThreadsAnalyzer : DiagnosticA
         Description,
         helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC036_DbContextCapturedAcrossThreads.html");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {
@@ -85,16 +88,16 @@ public sealed partial class DbContextCapturedAcrossThreadsAnalyzer : DiagnosticA
     {
         return (method.Name == "Run" &&
                 method.ContainingType.Name == "Task" &&
-                method.ContainingNamespace?.ToString() == "System.Threading.Tasks") ||
+                method.ContainingNamespace.IsSystemTasks()) ||
                (method.Name == "StartNew" &&
                 method.ContainingType.Name == "TaskFactory" &&
-                method.ContainingNamespace?.ToString() == "System.Threading.Tasks") ||
+                method.ContainingNamespace.IsSystemTasks()) ||
                (method.Name is "For" or "ForEach" or "Invoke" &&
                 method.ContainingType.Name == "Parallel" &&
-                method.ContainingNamespace?.ToString() == "System.Threading.Tasks") ||
+                method.ContainingNamespace.IsSystemTasks()) ||
                (method.Name == "QueueUserWorkItem" &&
                 method.ContainingType.Name == "ThreadPool" &&
-                method.ContainingNamespace?.ToString() == "System.Threading");
+                method.ContainingNamespace.IsSystemThreading());
     }
 
     private static bool IsTargetThreadObject(INamedTypeSymbol? type)

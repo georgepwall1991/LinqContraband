@@ -62,7 +62,7 @@ Reports `.Result` on `Task<T>` or `ValueTask<T>`, any `Task.Wait(...)` overload,
 - Tasks that do not come straight from EF Core: `Task.FromResult`, the application's own `...Async` methods, `Task.Run(() => db.Users.ToListAsync()).Result`, fields and properties that hold a task, and locals assigned more than once or copied from another local.
 - Queries over an in-memory collection wrapped with `AsQueryable()`: the EF Core async operators throw on those instead (LC060's case).
 - A task stored in a local outside the lambda that blocks on it.
-- `task.Wait(0)`, `task.Wait(TimeSpan.Zero)` and other zero timeouts (`default`, `default(TimeSpan)`, `new TimeSpan()`, `new TimeSpan(0)`, `TimeSpan.FromMilliseconds(0)` and the other `TimeSpan.FromXxx(0)` factories, a constant 0), which only check whether the task has finished. Any other timeout blocks and is reported.
+- `task.Wait(0)`, `task.Wait(TimeSpan.Zero)` and other zero timeouts (`default`, `default(TimeSpan)`, `new TimeSpan()`, `new TimeSpan(0)`, `TimeSpan.FromMilliseconds(0)` and the other `TimeSpan.FromXxx(0)` factories, a constant 0), which only check whether the task has finished. Task.Wait truncates a TimeSpan to whole milliseconds. Constant tick counts from -9,999 through 9,999 passed to `new TimeSpan(ticks)` or `TimeSpan.FromTicks(ticks)` only poll. At -10,000 ticks the wait is infinite. The analyzer treats unknown timeouts as potentially blocking.
 
 ## Code Fix
 

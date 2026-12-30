@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Threading;
+using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -1844,14 +1845,14 @@ internal sealed class LostUpdateCompilationEvidence
     private static bool IsRealEfOptionsMethod(IMethodSymbol method, string name)
     {
         return method.Name == name
-            && method.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore";
+            && method.ContainingNamespace.IsEfCoreRoot();
     }
 
     private static bool IsRealEfModelMethod(IMethodSymbol method, string name)
     {
         return method.Name == name
             && method.ContainingType.Name == "ModelBuilder"
-            && method.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore";
+            && method.ContainingNamespace.IsEfCoreRoot();
     }
 
     private static bool IsRealEfEntityTrackingMethod(IMethodSymbol method)
@@ -1938,7 +1939,7 @@ internal sealed class LostUpdateCompilationEvidence
         {
             if (
                 current.ContainingType.Name == "DbContext"
-                && current.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore"
+                && current.ContainingNamespace.IsEfCoreRoot()
             )
             {
                 return true;
@@ -3646,7 +3647,7 @@ internal sealed class LostUpdateCompilationEvidence
         {
             if (
                 current.ContainingType.Name == "DbContext"
-                && current.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore"
+                && current.ContainingNamespace.IsEfCoreRoot()
             )
             {
                 return true;
@@ -4293,7 +4294,7 @@ internal sealed class LostUpdateCompilationEvidence
         return definition.Name == "HasComputedColumnSql"
             && definition.IsExtensionMethod
             && definition.ContainingType.Name == "RelationalPropertyBuilderExtensions"
-            && definition.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore"
+            && definition.ContainingNamespace.IsEfCoreRoot()
             && definition.Parameters.Length > 0
             && IsEfPropertyBuilderType(definition.Parameters[0].Type);
     }
@@ -4347,7 +4348,7 @@ internal sealed class LostUpdateCompilationEvidence
     {
         return method.Name == "Entity"
             && method.ContainingType?.Name == "ModelBuilder"
-            && method.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore";
+            && method.ContainingNamespace.IsEfCoreRoot();
     }
 
     private static void CollectConfiguredKeyProperties(

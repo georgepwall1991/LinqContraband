@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
@@ -56,7 +57,7 @@ public sealed partial class EntityMissingPrimaryKeyAnalyzer
         foreach (var iface in navigationType.AllInterfaces)
         {
             if (iface.Name == "IEnumerable" &&
-                iface.ContainingNamespace?.ToString() == "System.Collections.Generic" &&
+                iface.ContainingNamespace.IsGenericCollections() &&
                 iface.TypeArguments.Length == 1 &&
                 iface.TypeArguments[0] is INamedTypeSymbol elementType)
             {

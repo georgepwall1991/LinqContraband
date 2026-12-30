@@ -276,7 +276,7 @@ public class EfQueryStringComparisonSuppressorTests
         var compilation = CSharpCompilation.Create(
             "SuppressorTest",
             new[] { tree },
-            GetMetadataReferences(includeEfCore),
+            includeEfCore ? TestCompilationReferences.WithEfCore : TestCompilationReferences.Framework,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
         Assert.Empty(compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
@@ -297,23 +297,6 @@ public class EfQueryStringComparisonSuppressorTests
         return diagnostics
             .Select(d => $"{d.Id} {(d.IsSuppressed ? "suppressed" : "kept")}: {tree.GetText().ToString(d.Location.SourceSpan)}")
             .ToList();
-    }
-
-    private static IEnumerable<MetadataReference> GetMetadataReferences(bool includeEfCore)
-    {
-        var trustedPlatformAssemblies =
-            ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))!
-            .Split(Path.PathSeparator);
-
-        foreach (var path in trustedPlatformAssemblies)
-            yield return MetadataReference.CreateFromFile(path);
-
-        if (!includeEfCore)
-            yield break;
-
-        // Copied by the test project's CopyEfCoreTestReferences target.
-        foreach (var path in Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "efcore"), "*.dll"))
-            yield return MetadataReference.CreateFromFile(path);
     }
 
     /// <summary>Reports CA ids at the spans the SDK's culture and string-comparison rules use.</summary>

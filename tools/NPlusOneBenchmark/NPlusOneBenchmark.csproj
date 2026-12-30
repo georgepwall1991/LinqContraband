@@ -32,6 +32,7 @@
 
     <ItemGroup>
         <!-- The corpus sources travel with the assembly so the analysis pass reads exactly what ran. -->
+        <EmbeddedResource Include="../NPlusOneBenchmark.External/ExternalRepository.cs" LogicalName="ExternalRepository.cs" />
         <EmbeddedResource Include="Corpus\**\*.cs" LogicalName="Corpus/%(RecursiveDir)%(Filename)%(Extension)" />
     </ItemGroup>
 

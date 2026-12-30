@@ -41,7 +41,9 @@ public sealed class AsyncOnInMemoryQueryAnalyzer : DiagnosticAnalyzer
         Description,
         helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC060_AsyncOnInMemoryQuery.html");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {
@@ -83,7 +85,7 @@ public sealed class AsyncOnInMemoryQueryAnalyzer : DiagnosticAnalyzer
         return original.IsStatic &&
                original.Parameters.Length > 0 &&
                original.ContainingType is { Name: "EntityFrameworkQueryableExtensions" } containingType &&
-               containingType.ContainingNamespace?.ToDisplayString() == "Microsoft.EntityFrameworkCore" &&
+               containingType.ContainingNamespace.IsEfCoreRoot() &&
                (original.Name == "AsAsyncEnumerable" ||
                 original.Name.EndsWith("Async", System.StringComparison.Ordinal));
     }

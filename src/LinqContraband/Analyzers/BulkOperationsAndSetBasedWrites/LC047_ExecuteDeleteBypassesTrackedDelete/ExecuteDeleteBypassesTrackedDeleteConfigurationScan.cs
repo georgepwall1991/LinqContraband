@@ -59,7 +59,7 @@ internal sealed partial class TrackedDeletePipelineEvidence
             return;
         }
 
-        foreach (var type in EnumerateSourceTypes(compilation.GlobalNamespace, cancellationToken))
+        foreach (var type in EnumerateSourceTypes(compilation.Assembly.GlobalNamespace, cancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!ImplementsEntityTypeConfiguration(type) ||
@@ -241,6 +241,6 @@ internal sealed partial class TrackedDeletePipelineEvidence
     {
         return method.Name == name &&
                method.ContainingType.Name == "ModelBuilder" &&
-               method.ContainingType.ContainingNamespace?.ToString() == "Microsoft.EntityFrameworkCore";
+               method.ContainingType.ContainingNamespace.IsEfCoreRoot();
     }
 }

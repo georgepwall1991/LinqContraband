@@ -31,7 +31,9 @@ public sealed partial class StringContainsWithComparisonAnalyzer : DiagnosticAna
         "Contains", "StartsWith", "EndsWith"
     );
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {
@@ -76,7 +78,7 @@ public sealed partial class StringContainsWithComparisonAnalyzer : DiagnosticAna
     private static bool IsStringComparison(ITypeSymbol? type)
     {
         return type?.Name == nameof(System.StringComparison) &&
-               type.ContainingNamespace?.ToString() == "System";
+               type.ContainingNamespace.IsSystemRoot();
     }
 
     private static bool ReceiverDependsOnParameter(IOperation? operation, IParameterSymbol parameter)

@@ -35,7 +35,7 @@ internal partial class Program
                 }
 
                 var ruleId = ruleIdProperty.GetString();
-                if (string.IsNullOrWhiteSpace(ruleId) || !Regex.IsMatch(ruleId, @"^LC\d{3}$"))
+                if (string.IsNullOrWhiteSpace(ruleId) || (ruleId != "EF1004" && !Regex.IsMatch(ruleId, @"^LC\d{3}$")))
                 {
                     continue;
                 }

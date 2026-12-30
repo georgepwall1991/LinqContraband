@@ -1,0 +1,66 @@
+namespace rowlimit
+
+// Inputs are packed, sorted (rule, file, line) observations. Preserve
+// multiplicity so losing one of two warnings on the same line is visible.
+@export("sample_delta")
+pub fn sample_delta(before: [u64], after: [u64], mut changes: [i32]) -> i32 {
+    if changes.len() < before.len() + after.len() { return -1 }
+    let i: u64 = 0
+    let j: u64 = 0
+    let n: u64 = 0
+    while i < before.len() || j < after.len() {
+        if i < before.len() && j < after.len() && before[i] == after[j] {
+            i += 1
+            j += 1
+            continue
+        }
+        if j == after.len() || (i < before.len() && before[i] < after[j]) {
+            changes[n] = -(i.to_i32() + 1)
+            i += 1
+        } else {
+            changes[n] = j.to_i32() + 1
+            j += 1
+        }
+        n += 1
+    }
+    n.to_i32()
+}
+
+test "same count but different line and duplicate" {
+    let out = Vec.filled<i32>(6, 0)
+    assert sample_delta([1, 1, 3], [1, 2, 3], mut out) == 2
+    assert out[0] == -2
+    assert out[1] == 2
+}
+
+// Each catalog rule has a positive sample and an independent safe control.
+// LC051 yields to EF1004 in EF 11, which the SDK sample verifier checks.
+@export("catalog_pair")
+pub fn catalog_pair(rule: i32, ef: i32, findings: i32, safe: i32) -> i32 {
+    if rule < 1 || rule > 63 || ef < 10 || findings < 0 || safe < 0 { return -1 }
+    if safe != 0 { return 0 }
+    if rule == 51 && ef >= 11 { return if findings == 0 { 1 } else { 0 } }
+    if findings > 0 { 1 } else { 0 }
+}
+
+test "require the expected owner and reject every control warning" {
+    let rule: i32 = 1
+    while rule <= 63 {
+        assert catalog_pair(rule, 10, 1, 0) == 1
+        assert catalog_pair(rule, 10, 1, 1) == 0
+        assert catalog_pair(rule, 10, 0, 0) == 0
+        assert catalog_pair(rule, 11, 1, 1) == 0
+        rule += 1
+    }
+    assert catalog_pair(51, 11, 0, 0) == 1
+    assert catalog_pair(51, 11, 1, 0) == 0
+    assert catalog_pair(64, 10, 1, 0) == -1
+}
+
+test "document delta catches a new warning despite a net reduction" {
+    let out = Vec.filled<i32>(5, 0)
+    assert sample_delta([2, 2, 3], [3, 5], mut out) == 3
+    assert out[0] == -1
+    assert out[1] == -2
+    assert out[2] == 2
+}

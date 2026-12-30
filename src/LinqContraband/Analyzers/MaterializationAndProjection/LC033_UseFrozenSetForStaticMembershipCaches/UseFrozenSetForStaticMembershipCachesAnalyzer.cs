@@ -31,7 +31,9 @@ public sealed partial class UseFrozenSetForStaticMembershipCachesAnalyzer : Diag
         helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC033_UseFrozenSetForStaticMembershipCaches.html",
         customTags: new[] { WellKnownDiagnosticTags.CompilationEnd });
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {

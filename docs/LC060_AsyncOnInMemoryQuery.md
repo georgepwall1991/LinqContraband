@@ -51,7 +51,7 @@ If the query is meant to run against the database, build it from the `DbSet`. Te
 Reports a call to an `EntityFrameworkQueryableExtensions` method whose name ends in `Async`, or to `AsAsyncEnumerable`, when its source is proven to be an `EnumerableQuery<T>`:
 
 1. The chain starts at `Queryable.AsQueryable()` over an array, or over a class or struct that is neither queryable nor asynchronously enumerable (`List<T>`, `HashSet<T>`, ...), directly or through a cast.
-2. Or it starts at `AsQueryable()` over the result of a LINQ to Objects operator (`Where`, `Select`, `OrderBy`, `Skip`, `Take`, `Concat`, ...), which never returns a queryable.
+2. Or it starts at `AsQueryable()` over the result of a LINQ to Objects operator (`Where`, `Select`, `OrderBy`, `Skip`, `Take`, `Concat`, `Empty`, `Range`, `Repeat`, `Append`, `Prepend`, `DefaultIfEmpty`, `TakeWhile`, `SkipWhile`, ...), which never returns a queryable.
 3. Or it starts at `AsQueryable()` over an interface-typed local (`IList<T>`, `ICollection<T>`, `IEnumerable<T>`, ...) whose every write in the method is one of the sources in 1 or 2, such as `IList<Item> items = new List<Item>();`.
 4. Or it starts at `new EnumerableQuery<T>(...)`.
 5. Between the root and the async call there are only `Queryable` operators (`Where`, `Select`, `OrderBy`, `Skip`, `Take`, ...), `AsQueryable()` on a query, and EF Core's non-executing operators (`AsNoTracking`, `Include`, `TagWith`, ...), which return a query that EF Core does not run unchanged.

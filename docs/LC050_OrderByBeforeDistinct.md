@@ -53,6 +53,8 @@ If the sort key is not part of the projection, you cannot sort the distinct valu
 
 ## Analyzer Logic
 
+Reverse and a redundant AsQueryable on an EF query still allow Distinct to discard the sort. An AsQueryable call on an in-memory list stays outside the rule.
+
 ### ID: `LC050`
 ### Category: `Correctness`
 ### Severity: `Warning`

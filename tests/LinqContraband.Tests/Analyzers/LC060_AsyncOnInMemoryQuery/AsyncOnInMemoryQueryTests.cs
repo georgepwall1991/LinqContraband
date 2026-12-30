@@ -167,6 +167,14 @@ class Program
     [InlineData(@"var items = await list.Where(x => x.Active).AsQueryable().{|#0:ToListAsync|}(ct);", "ToListAsync")]
     [InlineData(@"var items = await sequence.Select(x => x).AsQueryable().{|#0:ToListAsync|}(ct);", "ToListAsync")]
     [InlineData(@"var items = await sequence.ToList().AsQueryable().{|#0:ToListAsync|}(ct);", "ToListAsync")]
+    [InlineData(@"var items = await Enumerable.Empty<Item>().AsQueryable().{|#0:ToListAsync|}(ct);", "ToListAsync")]
+    [InlineData(@"var items = await Enumerable.Range(1, 3).AsQueryable().{|#0:ToListAsync|}(ct);", "ToListAsync")]
+    [InlineData(@"var items = await Enumerable.Repeat(new Item(), 2).AsQueryable().{|#0:ToListAsync|}(ct);", "ToListAsync")]
+    [InlineData(@"var items = await list.Append(new Item()).AsQueryable().{|#0:ToListAsync|}(ct);", "ToListAsync")]
+    [InlineData(@"var items = await list.Prepend(new Item()).AsQueryable().{|#0:ToListAsync|}(ct);", "ToListAsync")]
+    [InlineData(@"var items = await list.DefaultIfEmpty().AsQueryable().{|#0:ToListAsync|}(ct);", "ToListAsync")]
+    [InlineData(@"var items = await list.TakeWhile(x => x.Active).AsQueryable().{|#0:ToListAsync|}(ct);", "ToListAsync")]
+    [InlineData(@"var items = await list.SkipWhile(x => x.Active).AsQueryable().{|#0:ToListAsync|}(ct);", "ToListAsync")]
     public async Task AsyncOperatorOnInMemoryQuery_Reports(string body, string method)
     {
         await VerifyCS.VerifyAnalyzerAsync(Wrap(body), VerifyCS.Diagnostic().WithLocation(0).WithArguments(method));

@@ -172,6 +172,8 @@ public class CrossProjectAnalysisTests
                 public static readonly HashSet<string> KnownCities = new() { "London", "Paris" };
                 public static readonly List<int> ReservedIds = new List<int> { 1, 2, 3 };
                 public static readonly Func<Customer, bool> Filter = c => c.Balance > 0;
+                public static readonly Func<ShopContext, int> ReadCount = db => db.Customers.Count();
+                public static List<Customer> All(ShopContext db) => db.Customers.ToList();
 
                 public static void Print(IEnumerable<Customer> customers)
                 {
@@ -381,6 +383,8 @@ public class CrossProjectAnalysisTests
 
                 public void NPlusOne()
                 {
+                    foreach (var row in CustomerHelpers.All(_db))
+                        Console.WriteLine(CustomerHelpers.ReadCount(_db));
                     foreach (var customer in _db.Customers.ToList())
                     {
                         var count = _db.Orders.Count(o => o.CustomerId == customer.Id);
@@ -477,9 +481,74 @@ public class CrossProjectAnalysisTests
         Assert.DoesNotContain(diagnostics, diagnostic => diagnostic.Id is "AD0001" or "AD0000");
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task DirectCalls_RequireProducerEvidence(bool export, bool projectReference)
+    {
+        var sources = new List<SyntaxTree>
+        {
+            CSharpSyntaxTree.ParseText("""
+                using Microsoft.EntityFrameworkCore;
+                using System.Linq;
+                public class Row { public int Id { get; set; } }
+                public class Repo
+                {
+                    readonly DbContext db;
+                    public Repo(DbContext db) => this.db = db;
+                    public int Read(int id) => db.Set<Row>().Count(x => x.Id == id);
+                    public int Read(string id) => id.Length;
+                    public virtual int Maybe(int id) => db.Set<Row>().Count();
+                    public IQueryable<Row> Query() => db.Set<Row>();
+                    public void Persist() => db.SaveChanges();
+                }
+                """)
+        };
+        if (export)
+            sources.Add(CSharpSyntaxTree.ParseText("""[assembly: System.Reflection.AssemblyMetadata("LinqContraband.ExportNPlusOne", "true")]"""));
+        var options = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary);
+        var refs = TestCompilationReferences.WithEfCore;
+        var producer = CSharpCompilation.Create("Data", sources, refs, options);
+        CSharpGeneratorDriver.Create(new LinqContraband.CrossProject.NPlusOneMetadata().AsSourceGenerator())
+            .RunGeneratorsAndUpdateCompilation(producer, out var generated, out var errors);
+        Assert.Empty(errors);
+        Assert.Equal(export ? 1 : 0, generated.SyntaxTrees.Count() - sources.Count);
+        using var image = new MemoryStream();
+        var emit = generated.Emit(image, options: new Microsoft.CodeAnalysis.Emit.EmitOptions(metadataOnly: true, includePrivateMembers: false));
+        Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
+        MetadataReference reference = projectReference ? generated.ToMetadataReference() : MetadataReference.CreateFromImage(image.ToArray());
+        var app = CSharpCompilation.Create("App", new[] { CSharpSyntaxTree.ParseText("""
+            using System.Linq;
+            class Consumer
+            {
+                void Run(Repo repo, int[] ids)
+                {
+                    repo.Read(1);
+                    foreach (var id in ids)
+                    {
+                        repo.Read(id);
+                        repo.Read("local");
+                        repo.Maybe(id);
+                        repo.Query();
+                        repo.Query().Count();
+                        repo.Persist();
+                    }
+                }
+            }
+            """) }, refs.Append(reference), options);
+        Assert.Empty(app.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
+        var findings = await app.WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(
+            new LinqContraband.Analyzers.LC007_NPlusOneLooper.NPlusOneLooperAnalyzer(),
+            new LinqContraband.Analyzers.LC010_SaveChangesInLoop.SaveChangesInLoopAnalyzer())).GetAnalyzerDiagnosticsAsync();
+        var actual = findings.OrderBy(d => d.Location.SourceSpan.Start)
+            .Select(d => d.Id + " " + d.Location.SourceTree?.GetText().ToString(d.Location.SourceSpan));
+        Assert.Equal(export ? new[] { "LC007 repo.Read(id)", "LC007 repo.Query().Count()", "LC010 repo.Persist()" } : Array.Empty<string>(), actual);
+    }
+
     private static (Compilation Library, Compilation App) CreateCompilations()
     {
-        var references = GetMetadataReferences().ToList();
+        var references = TestCompilationReferences.WithEfCore.ToList();
         var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest);
         var options = new CSharpCompilationOptions(
             OutputKind.DynamicallyLinkedLibrary,
@@ -500,19 +569,5 @@ public class CrossProjectAnalysisTests
             options);
 
         return (library, app);
-    }
-
-    private static IEnumerable<MetadataReference> GetMetadataReferences()
-    {
-        var trustedPlatformAssemblies =
-            ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))!
-            .Split(Path.PathSeparator);
-
-        foreach (var path in trustedPlatformAssemblies)
-            yield return MetadataReference.CreateFromFile(path);
-
-        // Copied by the test project's CopyEfCoreTestReferences target.
-        foreach (var path in Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory, "efcore"), "*.dll"))
-            yield return MetadataReference.CreateFromFile(path);
     }
 }

@@ -408,12 +408,8 @@ internal sealed class InMemoryQueryProvenance
     /// are not trusted because they can hand back their source, and any other interface-typed source (a parameter,
     /// field or property) may be a <c>DbSet</c> at run time.
     /// </summary>
-    private static bool IsAsyncIncapableSequence(IOperation? receiver)
-    {
-        return IsAsyncIncapableSequence(receiver, new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default));
-    }
-
-    private static bool IsAsyncIncapableSequence(IOperation? receiver, HashSet<ILocalSymbol> localsInProgress)
+    private static bool IsAsyncIncapableSequence(
+        IOperation? receiver, HashSet<ILocalSymbol>? localsInProgress = null)
     {
         var type = receiver?.Type;
         if (type is IArrayTypeSymbol)
@@ -428,7 +424,8 @@ internal sealed class InMemoryQueryProvenance
         return receiver is ILocalReferenceOperation localReference &&
                type is INamedTypeSymbol { TypeKind: TypeKind.Interface } interfaceType &&
                !interfaceType.IsIQueryable() &&
-               IsAsyncIncapableLocal(localReference, localsInProgress);
+               IsAsyncIncapableLocal(localReference,
+                   localsInProgress ?? new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default));
     }
 
     /// <summary>
@@ -491,7 +488,8 @@ internal sealed class InMemoryQueryProvenance
                containingType.ContainingNamespace?.ToDisplayString() == "System.Linq" &&
                original.Name is "Where" or "Select" or "SelectMany" or "OrderBy" or "OrderByDescending" or "ThenBy" or
                    "ThenByDescending" or "Distinct" or "DistinctBy" or "Skip" or "Take" or "Concat" or "Union" or
-                   "Intersect" or "Except" or "Reverse" or "GroupBy" or "Zip";
+                   "Intersect" or "Except" or "Reverse" or "GroupBy" or "Zip" or
+                   "Empty" or "Range" or "Repeat" or "Append" or "Prepend" or "DefaultIfEmpty" or "TakeWhile" or "SkipWhile";
     }
 
     /// <summary>

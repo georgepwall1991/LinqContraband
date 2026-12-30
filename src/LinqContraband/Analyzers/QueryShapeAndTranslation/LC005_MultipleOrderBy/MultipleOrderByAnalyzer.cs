@@ -40,7 +40,9 @@ public sealed partial class MultipleOrderByAnalyzer : DiagnosticAnalyzer
         Description,
         helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC005_MultipleOrderBy.html");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {
@@ -84,6 +86,22 @@ public sealed partial class MultipleOrderByAnalyzer : DiagnosticAnalyzer
     {
         if (receiver is IInvocationOperation directInvocation)
         {
+            // Only extend the walk for EF queries. In-memory OrderBy is stable,
+            // so an earlier key may still break ties there.
+            if (!IsSortMethod(directInvocation.TargetMethod) && IsQueryableSort(currentInvocation))
+            {
+                var cursor = directInvocation;
+                while (PreservesOrder(cursor.TargetMethod) &&
+                       cursor.GetInvocationReceiver() is IInvocationOperation prior)
+                {
+                    if (IsQueryableSort(prior) && HasDbSetRoot(prior))
+                    {
+                        previousInvocation = prior;
+                        return true;
+                    }
+                    cursor = prior;
+                }
+            }
             previousInvocation = directInvocation;
             return true;
         }
@@ -101,11 +119,32 @@ public sealed partial class MultipleOrderByAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
+    private static bool IsQueryableSort(IInvocationOperation call) =>
+        call.TargetMethod.Name is "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending" &&
+        call.TargetMethod.ContainingType.ToDisplayString() == "System.Linq.Queryable";
+
+    private static bool PreservesOrder(IMethodSymbol method) => method.ContainingType.ToDisplayString() switch
+    {
+        "System.Linq.Queryable" => method.Name is "Where" or "Select" or "AsQueryable" or "Reverse",
+        "Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions" =>
+            method.Name is "AsNoTracking" or "AsTracking" or "AsNoTrackingWithIdentityResolution" or "TagWith" or "TagWithCallSite",
+        _ => false
+    };
+
+    private static bool HasDbSetRoot(IInvocationOperation sort)
+    {
+        var source = sort.GetInvocationReceiver();
+        while (source is IInvocationOperation call && !source.Type.IsDbSet() &&
+               (PreservesOrder(call.TargetMethod) || IsQueryableSort(call)))
+            source = call.GetInvocationReceiver();
+        return source?.Type.IsDbSet() == true;
+    }
+
     private bool IsOrderBy(IMethodSymbol method)
     {
         return (method.Name == "OrderBy" || method.Name == "OrderByDescending") &&
                (method.ContainingType.Name == "Enumerable" || method.ContainingType.Name == "Queryable") &&
-               method.ContainingNamespace?.ToString() == "System.Linq";
+               method.ContainingNamespace.IsSystemLinq();
     }
 
     private bool IsSortMethod(IMethodSymbol method)
@@ -113,6 +152,6 @@ public sealed partial class MultipleOrderByAnalyzer : DiagnosticAnalyzer
         return (method.Name == "OrderBy" || method.Name == "OrderByDescending" ||
                 method.Name == "ThenBy" || method.Name == "ThenByDescending") &&
                (method.ContainingType.Name == "Enumerable" || method.ContainingType.Name == "Queryable") &&
-               method.ContainingNamespace?.ToString() == "System.Linq";
+               method.ContainingNamespace.IsSystemLinq();
     }
 }
