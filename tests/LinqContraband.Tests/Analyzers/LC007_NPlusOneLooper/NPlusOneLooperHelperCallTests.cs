@@ -209,6 +209,47 @@ class Program
     }
 
     [Fact]
+    public async Task Memoization_ByUniqueEntityKeyStillQueriesEveryRow()
+    {
+        var test = HelperProgram(@"
+    void Run(List<User> items)
+    {
+        var cache = new Dictionary<int, User>();
+        foreach (var row in items)
+        {
+            if (!cache.TryGetValue(row.Id, out var user))
+            {
+                user = {|#0:_db.Users.Find(row.Id)|};
+                cache[row.Id] = user;
+            }
+        }
+    }");
+        await VerifyCS.VerifyAnalyzerAsync(test, VerifyCS.Diagnostic("LC007").WithLocation(0).WithArguments("Find"));
+    }
+
+    [Fact]
+    public async Task IteratorArguments_ReplacedParametersDoNotDescribeTheCallersQuery()
+    {
+        var test = HelperProgram(@"
+    void Run(List<int> ids)
+    {
+        Each(ids, id => _db.Users.Find(id));
+        CountAll(_db.Users, ids);
+    }
+    void Each(List<int> items, Action<int> apply)
+    {
+        apply = Console.WriteLine;
+        foreach (var item in items) apply(item);
+    }
+    void CountAll(IQueryable<User> users, List<int> ids)
+    {
+        users = new List<User>().AsQueryable();
+        foreach (var id in ids) _ = users.Count(u => u.Id == id);
+    }");
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [Fact]
     public async Task Memoization_RequiresSameDictionaryKeyAndNoInvalidation()
     {
         var test = HelperProgram(@"

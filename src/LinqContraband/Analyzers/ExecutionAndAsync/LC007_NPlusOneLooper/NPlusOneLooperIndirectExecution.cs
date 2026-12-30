@@ -113,6 +113,9 @@ internal static partial class NPlusOneLooperAnalysis
                         input.Value.UnwrapConversions().IsSequenceFixedInSource(token))
                         continue;
 
+                    if (ReplacesInput(body, source, sequence.Parameter, token))
+                        break;
+
                     if (lambda != null && inner.TargetMethod.MethodKind == MethodKind.DelegateInvoke &&
                         TryGetLambdaExecution(lambda, token, out var execution))
                         return new NPlusOneHelperCallMatch(method.Name, execution.MethodName, loop.GetLoopKind());
@@ -124,5 +127,29 @@ internal static partial class NPlusOneLooperAnalysis
             }
         }
         return null;
+    }
+
+    // A callee can replace either the database work or the collection it iterates.
+    // Inspect writes only after proving the matching loop and parameter binding.
+    private static bool ReplacesInput(
+        IOperation body, IParameterSymbol work, IParameterSymbol items, CancellationToken token)
+    {
+        foreach (var op in body.Descendants())
+        {
+            token.ThrowIfCancellationRequested();
+            if (op is not IParameterReferenceOperation reference ||
+                (!SymbolEqualityComparer.Default.Equals(reference.Parameter, work) &&
+                 !SymbolEqualityComparer.Default.Equals(reference.Parameter, items)))
+                continue;
+
+            IOperation target = reference;
+            while (target.Parent is ITupleOperation tuple)
+                target = tuple;
+            if (target.Parent is IAssignmentOperation assignment && assignment.Target == target ||
+                target.Parent is IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out } ||
+                target.Syntax.Parent is RefExpressionSyntax)
+                return true;
+        }
+        return false;
     }
 }

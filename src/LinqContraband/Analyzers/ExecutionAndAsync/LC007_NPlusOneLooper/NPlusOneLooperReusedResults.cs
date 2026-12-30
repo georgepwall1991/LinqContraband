@@ -31,6 +31,8 @@ internal static partial class NPlusOneLooperAnalysis
             initial is not IObjectCreationOperation || initial.Syntax.SpanStart >= loop.Syntax.SpanStart ||
             lookup.Arguments[0].Value is not IPropertyReferenceOperation { Instance: ILocalReferenceOperation item } key ||
             !loop.Locals.Contains(item.Local, SymbolEqualityComparer.Default) ||
+            // A row's own key can miss once per row, even with a perfect cache.
+            item.Type?.TryFindPrimaryKey() == key.Property.Name ||
             block.Operations[1] is not IExpressionStatementOperation
             {
                 Operation: ISimpleAssignmentOperation
