@@ -2160,7 +2160,9 @@ Latest verification (2026-08-13, EnsureUsing fixer crash for 5.7.59):
 Latest verification (2026-08-29, LC048 lost-update risk for 5.8.0):
 85 focused LC048 net10.0 tests pass; the full local net10.0 suite passes 3,269 tests.
 
-Current verification (2026-12-30, LC031 on top of 5.20.0, whose coverage included LC001, LC007, LC009, LC010, LC015, LC017, LC021, LC024, LC035, LC045, LC046 and LC056)
+Current verification (5.21.0, LC002, LC003, LC005, LC007, LC008, LC010, LC011, LC012, LC015, LC023, LC026, LC031, LC037, LC038, LC044, LC045, LC046, LC047, LC048, LC050, LC051, LC053, LC054, LC056, LC057, LC060, LC062)
+
+The EF Core 10 and 11 review with seed 314159 passed the catalog, code action, workload, SQLite and scanner checks. The standalone analyzer still needs producer summaries for five cross-project cases.
 
 The LC031 checks cover SQLite counts and the existing raw SQL fixtures. The rule catalog and sample diagnostics were checked on the local build.
 
