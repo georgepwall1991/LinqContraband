@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [5.21.0] - 2026-12-30
 
 ### Added
 
@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The optional Blood validation runner accepts `--runs` to exercise distinct reproducible seeds with one build.
 
 ### Fixed
+
+- LC045 no longer offers a caller edit for a query in another document. It requires unconditional proxy setup before suppressing a missing include.
+- LC007 checks constructor assignments before using readonly delegate initializers. The scanner follows saves through projects with partial query summaries.
+
+- LC007 and LC010 follow more repository calls and callbacks, and the scanner follows deferred EF query factories across project boundaries.
+- LC044 recognizes explicit property updates after attachment. LC053 distinguishes independent context models. LC054 now explains when an existing transaction causes a migration warning or failure.
 
 - LC026 checks whole EF namespace segments. Methods under unrelated names such as `Microsoft.EntityFrameworkCoreHelpers` no longer trigger cancellation advice.
 

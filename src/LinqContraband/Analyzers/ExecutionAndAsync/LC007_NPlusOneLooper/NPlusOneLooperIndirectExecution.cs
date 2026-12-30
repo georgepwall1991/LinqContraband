@@ -41,7 +41,8 @@ internal static partial class NPlusOneLooperAnalysis
         else if (call.Instance is IFieldReferenceOperation { Field: { IsReadOnly: true } field } &&
                  field.DeclaringSyntaxReferences.Length == 1 &&
                  field.DeclaringSyntaxReferences[0].GetSyntax(token) is VariableDeclaratorSyntax { Initializer.Value: { } init } &&
-                 call.SemanticModel.Compilation.TryGetOwnedSemanticModel(init.SyntaxTree, out var model))
+                 call.SemanticModel.Compilation.TryGetOwnedSemanticModel(init.SyntaxTree, out var model) &&
+                 !ConstructorCanReplace(field, model.Compilation, token))
             value = model.GetOperation(init, token);
 
         // A compiled sequence can still be deferred. Require a scalar terminal in the query body.
@@ -53,6 +54,36 @@ internal static partial class NPlusOneLooperAnalysis
         if (value is IDelegateCreationOperation creation)
             value = creation.Target;
         return value is IAnonymousFunctionOperation lambda && TryGetLambdaExecution(lambda, token, out match);
+    }
+
+    private static bool ConstructorCanReplace(IFieldSymbol field, Compilation compilation, CancellationToken token)
+    {
+        var constructors = field.IsStatic ? field.ContainingType.StaticConstructors : field.ContainingType.InstanceConstructors;
+        foreach (var constructor in constructors)
+        foreach (var reference in constructor.DeclaringSyntaxReferences)
+        {
+            if (reference.GetSyntax(token) is not ConstructorDeclarationSyntax syntax)
+                continue;
+
+            foreach (var node in syntax.DescendantNodes())
+            {
+                if (node is not IdentifierNameSyntax name || name.Identifier.ValueText != field.Name)
+                    continue;
+                if (name.FirstAncestorOrSelf<AssignmentExpressionSyntax>() is not { } assignment ||
+                    !assignment.Left.Span.Contains(name.Span))
+                {
+                    if (name.FirstAncestorOrSelf<ArgumentSyntax>() is not { RefKindKeyword.ValueText: "ref" or "out" })
+                        continue;
+                }
+                if (!compilation.TryGetOwnedSemanticModel(syntax.SyntaxTree, out var model))
+                    return true;
+                if (model.GetSymbolInfo(name, token).Symbol is IFieldSymbol candidate &&
+                    SymbolEqualityComparer.Default.Equals(candidate.OriginalDefinition, field.OriginalDefinition))
+                    return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool TryGetLambdaExecution(

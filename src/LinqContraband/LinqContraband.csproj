@@ -9,7 +9,7 @@
         <NoWarn>$(NoWarn);RS1038;RS2008</NoWarn>
 
         <!-- NuGet Metadata -->
-        <Version>5.20.0</Version>
+        <Version>5.21.0</Version>
         <PackageId>LinqContraband</PackageId>
         <Title>LinqContraband — EF Core LINQ performance analyzer</Title>
         <Authors>George Wall</Authors>
@@ -18,7 +18,7 @@
         <RepositoryUrl>https://github.com/georgepwall1991/LinqContraband</RepositoryUrl>
         <RepositoryType>git</RepositoryType>
         <PackageProjectUrl>https://georgepwall1991.github.io/LinqContraband/</PackageProjectUrl>
-        <PackageReleaseNotes>Mediator-aware N+1 detection. LC007 and LC010 follow a mediator call in a loop or per-element lambda (MediatR Send, SendAsync, Wolverine InvokeAsync, a hand-written mediator) to the handlers the project declares for the request's type, and report it when every handler queries (LC007) or saves (LC010); N+1 benchmark recall rises from 88 to 91 of 105 with false positives unchanged. Coverage tests pin leftover rule names for LC001, LC007, LC009, LC010, LC015, LC017, LC021, LC024, LC035, LC045, LC046 and LC056, with no behavior change. Dependencies: EF Core 9.0.23/10.0.15, test tooling, Actions pins.</PackageReleaseNotes>
+        <PackageReleaseNotes>LC007 and LC010 follow opt-in cross-project summaries. Improved query ordering and bounds (LC003, LC005, LC015, LC050), tracking and context checks (LC044, LC045, LC046, LC053, LC054), SQL and mapping checks (LC011, LC031, LC056), and async and aggregate checks (LC026, LC057, LC060, LC062). All 63 rules reuse diagnostic descriptors. LC012 and LC047 defer expensive scans. Added .NET 11 validation including LC051 and expanded coverage for LC002, LC008, LC023, LC037, LC038 and LC048. Blood stays outside the packages.</PackageReleaseNotes>
         <PackageTags>efcore;entity-framework-core;EntityFrameworkCore;LINQ;IQueryable;NPlusOne;client-side-evaluation;AsNoTracking;DbContext;query-performance;roslyn;roslyn-analyzer;analyzers;static-analysis;performance;sql;csharp;dotnet</PackageTags>
         <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
         <PackageIcon>icon.png</PackageIcon>

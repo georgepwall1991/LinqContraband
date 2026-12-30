@@ -43,6 +43,41 @@ namespace LinqContraband.Tests.Analyzers.LC045_MissingInclude;
 /// </summary>
 public sealed class MissingIncludeFixerCoverageContractTests
 {
+    [Fact]
+    public async Task RepositoryInAnotherFile_DoesNotOfferCallerEdit()
+    {
+        var caller = CreateDocument(BuildSource(
+            "foreach (var o in Repo.All(db)) Console.WriteLine(o.Customer.Name);"));
+        var repo = caller.Project.AddDocument("Repo.cs", Usings + new string(' ', 12000) +
+            "static class Repo { public static List<Order> All(MyDbContext db) => db.Orders.ToList(); }");
+        caller = repo.Project.GetDocument(caller.Id)!;
+        await AssertEmitsAsync("Repository", caller);
+        var diagnostic = Assert.Single(await GetMissingIncludeDiagnosticsAsync(caller));
+        Assert.Same(await repo.GetSyntaxTreeAsync(), diagnostic.AdditionalLocations[0].SourceTree);
+        Assert.Null(await GetSingleCodeActionAsync(caller, diagnostic));
+    }
+
+    [Theory]
+    [InlineData("if (b.IsConfigured) return;", 1)]
+    [InlineData("", 0)]
+    public async Task ProxySetupAfterReturn(string guard, int count)
+    {
+        var source = BuildSource("var o = db.Orders.First(); Console.WriteLine(o.Customer.Name);")
+            .Replace("public Customer Customer", "public virtual Customer Customer")
+            .Replace("public void Dispose()", "protected virtual void OnConfiguring(Options b) {} public void Dispose()")
+            .Replace("public DbSet<Order> Orders", "protected override void OnConfiguring(Options b) { " +
+                guard + " b.UseLazyLoadingProxies(); } public DbSet<Order> Orders")
+            + @"namespace Microsoft.EntityFrameworkCore {
+                public class Options { public bool IsConfigured { get; } }
+                public static class ProxiesExtensions {
+                    public static void UseLazyLoadingProxies(this Options b, bool enabled = true) {}
+                }
+            }";
+        var document = CreateDocument(source);
+        await AssertEmitsAsync("Proxy", document);
+        Assert.Equal(count, (await GetMissingIncludeDiagnosticsAsync(document)).Length);
+    }
+
     private const int MaxFixRounds = 8;
 
     public static IEnumerable<object[]> ReportableShapes()
