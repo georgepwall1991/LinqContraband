@@ -9,6 +9,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 
@@ -32,6 +33,21 @@ internal static class WorkloadChecks
             string Loop(string body) => $"foreach (var id in {source}) {{ {body} {exit} }} return 0;";
             yield return new(7, steps + "Q", Loop("_ = await db.Rows.CountAsync(r => r.Id == id);"));
             yield return new(10, steps + "S", Loop("db.Rows.Add(new Row { OwnerId = 1 }); await db.SaveChangesAsync();"));
+        }
+
+        // Cross product of known input bounds and suffixes. Unlike the seeded
+        // input, the analyzer can prove these bounds from the source alone.
+        foreach (var (cap, prefix) in new[] { ("0", "ids.Take(0)"), ("1", "ids.Take(1)"),
+                     ("2", "ids.Take(2)"), ("2", "ids.TakeLast(2)") })
+        foreach (var (effect, suffix) in new[] {
+                     ("1", ".TakeLast(1)"), ("K", ".Skip(1)"), ("K", ".SkipLast(1)"),
+                     ("D", ".DefaultIfEmpty(6)"), ("KA", ".Skip(1).Append(4)"),
+                     ("DA", ".DefaultIfEmpty(6).Prepend(5)"), ("KK", ".SkipLast(1).Skip(1)"),
+                     ("AK", ".Append(4).Skip(1)") })
+        {
+            var source = prefix + suffix;
+            yield return new(7, cap + effect + "Q", $"foreach (var id in {source}) _ = db.Rows.Count(r => r.Id == id); return 0;");
+            yield return new(10, cap + effect + "S", $"foreach (var id in {source}) {{ db.Rows.Add(new Row {{ OwnerId = 1 }}); db.SaveChanges(); }} return 0;");
         }
 
         foreach (var (steps, source) in new[] { ("1", "ids.Take(1)"), ("2", "ids.Take(2)"),
@@ -155,17 +171,31 @@ internal static class WorkloadChecks
             new MissingIncludeAnalyzer(), new ConcurrentDbContextOperationsAnalyzer()]).GetAnalyzerDiagnosticsAsync();
         foreach (var d in findings.Where(d => d.Id is not ("LC007" or "LC010" or "LC045" or "LC046")))
             throw new InvalidOperationException(d.ToString());
-        var declarations = tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>()
-            .ToDictionary(method => method.Identifier.ValueText);
+        // Index diagnostics once. Counting every finding for every probe was quadratic.
+        var counts = new Dictionary<(string Method, string Rule), int>();
+        var root = tree.GetRoot();
+        foreach (var finding in findings)
+        {
+            var method = root.FindNode(finding.Location.SourceSpan).FirstAncestorOrSelf<MethodDeclarationSyntax>();
+            if (method == null) throw new InvalidOperationException(finding.ToString());
+            var key = (method.Identifier.ValueText, finding.Id);
+            counts[key] = counts.GetValueOrDefault(key) + 1;
+        }
         var assembly = Assembly.Load(image.ToArray());
         var queries = assembly.GetType("Queries", true)!;
         var dbType = assembly.GetType("Db", true)!;
 
-        DbContext Create(Gate gate)
+        DbContext Create(Gate gate, SqliteConnection? template = null)
         {
             var options = new DbContextOptionsBuilder().UseSqlite("Data Source=:memory:").AddInterceptors(gate).Options;
             var db = (DbContext)Activator.CreateInstance(dbType, options)!;
             db.Database.OpenConnection();
+            if (template != null)
+            {
+                // Each probe owns a separate connection, database and change tracker.
+                template.BackupDatabase((SqliteConnection)db.Database.GetDbConnection());
+                return db;
+            }
             db.Database.EnsureCreated();
             db.Database.ExecuteSqlRaw("INSERT INTO Owners(Id) VALUES (1); INSERT INTO Rows(Id, OwnerId) VALUES (1, 1); INSERT INTO AutoRows(Id, OwnerId) VALUES (1, 1)");
             gate.Commands = 0;
@@ -173,7 +203,9 @@ internal static class WorkloadChecks
         }
 
         int differences = 0;
-        using var other = Create(new Gate(false));
+        using var seedDatabase = Create(new Gate(false));
+        var template = (SqliteConnection)seedDatabase.Database.GetDbConnection();
+        using var other = Create(new Gate(false), template);
         for (int i = 0; i < probes.Length; i++)
         {
             var p = probes[i];
@@ -181,7 +213,7 @@ internal static class WorkloadChecks
             int expected = Workload(ops, (nuint)ops.Length);
             if (Trap() != 0 || expected < 0) throw new InvalidOperationException("Invalid Blood result");
             var gate = new Gate(p.Rule == 46);
-            using var db = Create(gate);
+            using var db = Create(gate, template);
             int actual;
             try
             {
@@ -200,7 +232,7 @@ internal static class WorkloadChecks
                 Console.WriteLine($"LC{p.Rule:000} seed={seed} plan={p.Steps} EF={actual} Blood={expected} {p.Body}");
                 continue;
             }
-            int reported = findings.Count(d => d.Id == $"LC{p.Rule:000}" && declarations[$"P{i}"].Span.Contains(d.Location.SourceSpan));
+            int reported = counts.GetValueOrDefault(($"P{i}", $"LC{p.Rule:000}"));
             bool shouldReport = p.Rule is 7 or 10 ? actual > 1 : actual == 1;
             if (reported == (shouldReport ? 1 : 0)) continue;
             differences++;

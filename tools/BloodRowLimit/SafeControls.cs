@@ -126,7 +126,7 @@ internal static class SafeControls
         [63] = "await db.Database.CreateExecutionStrategy().ExecuteAsync(async () => { using var tx = db.Database.BeginTransaction(); await db.SaveChangesAsync(ct); tx.Commit(); });"
     };
 
-    public static async Task Run()
+    internal static CSharpCompilation Create(IEnumerable<MetadataReference> refs)
     {
         var expected = RuleCatalog.All.Select(r => r.Id).ToHashSet();
         var trees = Cases.Select(c =>
@@ -137,10 +137,15 @@ internal static class SafeControls
             return CSharpSyntaxTree.ParseText($"class Check{id} {{ {member} }}", path: id);
         }).ToArray();
         if (!expected.SetEquals(trees.Select(t => t.FilePath))) throw new InvalidOperationException("Missing controls");
+        return CSharpCompilation.Create("Controls", trees.Append(CSharpSyntaxTree.ParseText(Model)), refs,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+    }
+
+    public static async Task Run()
+    {
         var refs = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
             .Select(p => MetadataReference.CreateFromFile(p));
-        var compilation = CSharpCompilation.Create("Controls", trees.Append(CSharpSyntaxTree.ParseText(Model)), refs,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var compilation = Create(refs);
         foreach (var diagnostic in compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error))
             throw new InvalidOperationException(diagnostic.ToString());
         var analyzers = typeof(RuleCatalog).Assembly.GetTypes()
@@ -149,7 +154,7 @@ internal static class SafeControls
         var findings = await compilation.WithAnalyzers(analyzers).GetAnalyzerDiagnosticsAsync();
         var failures = findings.Where(d => d.Id == d.Location.SourceTree?.FilePath || d.Id == "AD0001").ToList();
         foreach (var failure in failures) Console.WriteLine(failure);
-        Console.WriteLine($"{failures.Count} unexpected diagnostics on {trees.Length} controls");
+        Console.WriteLine($"{failures.Count} unexpected diagnostics on {Cases.Count} controls");
         if (failures.Count != 0) throw new InvalidOperationException("Unexpected diagnostic on safe code");
     }
 }

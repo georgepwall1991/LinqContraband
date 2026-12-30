@@ -11,12 +11,12 @@ using Microsoft.CodeAnalysis.Operations;
 using Microsoft.Data.Sqlite;
 using Rule = LinqContraband.Analyzers.LC031_UnboundedQueryMaterialization.UnboundedQueryMaterializationAnalyzer;
 
-if (args is ["--samples" or "--workloads", var size, var randomSeed])
+if (args is ["--samples" or "--mixed" or "--workloads", var size, var randomSeed])
 {
-    if (!int.TryParse(size, out int n) || n < 0 || n > (args[0] == "--samples" ? 100 : 1000) ||
+    if (!int.TryParse(size, out int n) || n < 0 || n > (args[0] == "--workloads" ? 1000 : 100) ||
         !int.TryParse(randomSeed, out int seed))
         throw new ArgumentException("Expected a bounded count and a signed 32-bit seed");
-    if (args[0] == "--samples") await SampleChecks.Run(n, seed);
+    if (args[0] != "--workloads") await SampleChecks.Run(n, seed, mixedOnly: args[0] == "--mixed");
     else await WorkloadChecks.Run(n, seed);
     return;
 }
@@ -33,9 +33,9 @@ if (args is ["--evidence"])
     return;
 }
 
-if (args is ["--audit", .. var selected])
+if (args is ["--audit" or "--audit-blood", .. var selected])
 {
-    await CatalogAudit.Run(selected);
+    await CatalogAudit.Run(selected, args[0] == "--audit-blood");
     return;
 }
 

@@ -17,6 +17,9 @@ pub fn workload(steps: [u8]) -> i32 {
             '2' if rows > 2 => { rows = 2 },
             '1' | '2' | 'W' => {},
             'A' => { rows += 1 },
+            'D' if rows == 0 => { rows = 1 },
+            'K' if rows > 0 => { rows -= 1 },
+            'D' | 'K' => {},
             'B' if rows > 0 => { rows = 1 },
             'B' => {},
             'Q' | 'S' => { return rows },
@@ -60,4 +63,13 @@ test "navigation loading and pending operations" {
     assert workload("TX") == 1
     assert workload("TJX") == 0
     assert workload("TY") == 0
+}
+
+
+test "skip and fallback depend on the current cardinality" {
+    assert workload("2KQ") == 1
+    assert workload("1KAS") == 1
+    assert workload("0DAQ") == 2
+    assert workload("0KDQ") == 1
+    assert workload("2DS") == 2
 }

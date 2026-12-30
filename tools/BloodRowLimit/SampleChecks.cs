@@ -8,7 +8,7 @@ using Microsoft.CodeAnalysis.Diagnostics;
 
 internal static class SampleChecks
 {
-    public static async Task Run(int rounds = 0, int seed = 0)
+    public static async Task Run(int rounds = 0, int seed = 0, bool mixedOnly = false)
     {
         var root = Path.GetFullPath("../../samples/LinqContraband.Sample");
         var files = new[] { "Data", "Samples" }.SelectMany(dir =>
@@ -32,33 +32,56 @@ internal static class SampleChecks
         var ids = RuleCatalog.All.Select(r => r.Id).ToHashSet();
         if (!supported.IsSupersetOf(ids)) throw new InvalidOperationException("Missing analyzer for a catalog rule");
         // The SDK sample verifier checks EF1004. This driver loads only our analyzers.
-        if (typeof(Microsoft.EntityFrameworkCore.DbContext).Assembly.GetName().Version!.Major >= 11)
+        var ef = typeof(Microsoft.EntityFrameworkCore.DbContext).Assembly.GetName().Version!.Major;
+        if (ef >= 11)
             ids.Remove("LC051");
+        var fileIndex = files.Select((path, index) => (path, index)).ToDictionary(f => f.path, f => f.index);
+        var controls = SafeControls.Create(refs);
         var original = CSharpCompilation.Create("Samples", sources.Append(imports), refs,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
 
         async Task<ulong[]> Analyze(string variant, int? variantSeed = null)
         {
             var random = variantSeed.HasValue ? new Random(variantSeed.Value) : null;
-            var trees = sources.Select(tree => variant == "original" ? tree :
-                CSharpSyntaxTree.ParseText(new Rewrite(variant, original.GetSemanticModel(tree), random).Visit(tree.GetRoot())!.ToFullString(), path: tree.FilePath)).ToArray();
-            var compilation = CSharpCompilation.Create("Samples", trees.Append(imports), refs,
-                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
-            foreach (var d in compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error))
-                throw new InvalidOperationException(d.ToString());
+            CSharpCompilation Transform(CSharpCompilation input)
+            {
+                if (variant == "original") return input;
+                var trees = input.SyntaxTrees.Select(tree => tree.FilePath.Length == 0 ? tree :
+                    CSharpSyntaxTree.ParseText(new Rewrite(variant, input.GetSemanticModel(tree), random)
+                        .Visit(tree.GetRoot())!.ToFullString(), path: tree.FilePath));
+                return input.RemoveAllSyntaxTrees().AddSyntaxTrees(trees);
+            }
+
+            var compilation = Transform(original);
+            var safe = Transform(controls);
+            foreach (var d in compilation.GetDiagnostics().Concat(safe.GetDiagnostics()))
+                if (d.Severity == DiagnosticSeverity.Error)
+                    throw new InvalidOperationException($"{variant}: {d}");
             var rules = types.Select(t => (DiagnosticAnalyzer)Activator.CreateInstance(t)!).ToImmutableArray();
             var diagnostics = await compilation.WithAnalyzers(rules).GetAnalyzerDiagnosticsAsync();
             var keys = new List<ulong>();
             foreach (var d in diagnostics)
             {
                 var location = d.Location.GetLineSpan();
-                int file = Array.IndexOf(files, location.Path);
-                if (file < 0 || !d.Id.StartsWith("LC", StringComparison.Ordinal))
+                if (!fileIndex.TryGetValue(location.Path, out int file) || !d.Id.StartsWith("LC", StringComparison.Ordinal))
                     throw new InvalidOperationException(d.ToString());
                 keys.Add((ulong.Parse(d.Id[2..]) << 48) | ((ulong)file << 32) | (uint)(location.StartLinePosition.Line + 1));
             }
             if (variant == "original" && !ids.SetEquals(diagnostics.Select(d => d.Id)))
                 throw new InvalidOperationException("Original samples must exercise every catalog rule");
+            var safeDiagnostics = await safe.WithAnalyzers(rules).GetAnalyzerDiagnosticsAsync();
+            var hits = diagnostics.ToLookup(d => d.Id);
+            var unexpected = safeDiagnostics.Where(d => d.Id == d.Location.SourceTree?.FilePath).ToLookup(d => d.Id);
+            foreach (var d in safeDiagnostics)
+                if (!d.Id.StartsWith("LC", StringComparison.Ordinal)) throw new InvalidOperationException(d.ToString());
+            foreach (var rule in RuleCatalog.All)
+            {
+                var count = hits[rule.Id].Count();
+                var warnings = unexpected[rule.Id].Count();
+                if (CatalogPair(int.Parse(rule.Id[2..]), ef, count, warnings) != 1 || Trap() != 0)
+                    throw new InvalidOperationException($"{variant}: {rule.Id} findings={count} control={warnings}");
+            }
+            Console.WriteLine($"{variant}: Blood accepted {RuleCatalog.All.Length} sample/control pairs");
             Console.WriteLine($"{variant}: {keys.Count} findings from {keys.Select(k => k >> 48).Distinct().Count()}/{ids.Count} rules");
             return keys.Order().ToArray();
         }
@@ -66,7 +89,7 @@ internal static class SampleChecks
         var baseline = await Analyze("original");
         int totalChanges = 0;
         string[] modes = ["escaped identifiers", "parenthesized receivers", "parenthesized calls", "parenthesized lambdas"];
-        for (int i = 0; i < modes.Length + rounds; i++)
+        for (int i = mixedOnly ? modes.Length : 0; i < modes.Length + rounds; i++)
         {
             int? variantSeed = i < modes.Length ? null : unchecked(seed + i - modes.Length);
             var mode = variantSeed.HasValue ? $"mixed seed {variantSeed}" : modes[i];
@@ -83,6 +106,22 @@ internal static class SampleChecks
             }
         }
         if (totalChanges != 0) throw new InvalidOperationException("Sample diagnostics changed");
+    }
+
+    // Keep document multiplicity. An edit that removes two findings in one file and
+    // creates a new one in another would pass a project-wide count check.
+    internal static void VerifyRemoval(ulong[] before, ulong[] after, ulong editedFile)
+    {
+        var changes = new int[before.Length + after.Length];
+        int count = Compare(before, (nuint)before.Length, after, (nuint)after.Length, changes, (nuint)changes.Length);
+        if (Trap() != 0 || count <= 0) throw new InvalidOperationException("Blood found no diagnostic removal");
+        bool removed = false;
+        foreach (int index in changes.AsSpan(0, count))
+        {
+            if (index >= 0) throw new InvalidOperationException("Edit introduced the diagnostic in another document");
+            removed |= before[-index - 1] == editedFile;
+        }
+        if (!removed) throw new InvalidOperationException("No diagnostic removed in the edited document");
     }
 
     private sealed class Rewrite(string mode, SemanticModel model, Random? random) : CSharpSyntaxRewriter
@@ -121,6 +160,9 @@ internal static class SampleChecks
             return result.WithBody(SyntaxFactory.ParenthesizedExpression(body.WithoutTrivia()).WithTriviaFrom(body));
         }
     }
+
+    [DllImport("rowlimit", EntryPoint = "catalog_pair")]
+    private static extern int CatalogPair(int rule, int ef, int findings, int controlWarnings);
 
     [DllImport("rowlimit", EntryPoint = "sample_delta")]
     private static extern int Compare(ulong[] before, nuint n, ulong[] after, nuint m, [Out] int[] changes, nuint length);

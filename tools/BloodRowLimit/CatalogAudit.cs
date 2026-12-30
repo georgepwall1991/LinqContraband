@@ -12,7 +12,7 @@ internal static class CatalogAudit
 {
     // Apply each action to the original project independently. Mixing edits would
     // make diagnostic deltas depend on rule order and hide broken alternatives.
-    public static async Task Run(string[] selected)
+    public static async Task Run(string[] selected, bool blood = false)
     {
         foreach (var id in selected) _ = RuleCatalog.GetById(id);
         var types = typeof(RuleCatalog).Assembly.GetTypes();
@@ -69,6 +69,10 @@ internal static class CatalogAudit
             int offered = 0, verified = 0;
             if (fixer != null)
             {
+                var files = project.DocumentIds.Select((id, i) => (id, i)).ToDictionary(f => f.id, f => (ulong)f.i);
+                ulong[] ByDocument(Project owner, ImmutableArray<Diagnostic> findings) =>
+                    findings.Select(d => files[owner.GetDocument(d.Location.SourceTree!)!.Id]).Order().ToArray();
+                var originalFiles = blood ? ByDocument(project, baseline) : [];
                 foreach (var diagnostic in baseline)
                 {
                     var document = project.GetDocument(diagnostic.Location.SourceTree!)!;
@@ -89,6 +93,7 @@ internal static class CatalogAudit
                             var changedTree = await updated.GetDocument(document.Id)!.GetSyntaxTreeAsync();
                             if (after.Length >= baseline.Length || after.Count(d => d.Location.SourceTree == changedTree) >= originalCount)
                                 throw new InvalidOperationException($"Rule count {baseline.Length} -> {after.Length}");
+                            if (blood) SampleChecks.VerifyRemoval(originalFiles, ByDocument(updated, after), files[document.Id]);
                             ++verified;
                         }
                         catch (Exception error)

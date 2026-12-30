@@ -32,3 +32,35 @@ test "same count but different line and duplicate" {
     assert out[0] == -2
     assert out[1] == 2
 }
+
+// Each catalog rule has a positive sample and an independent safe control.
+// LC051 yields to EF1004 in EF 11, which the SDK sample verifier checks.
+@export("catalog_pair")
+pub fn catalog_pair(rule: i32, ef: i32, findings: i32, safe: i32) -> i32 {
+    if rule < 1 || rule > 63 || ef < 10 || findings < 0 || safe < 0 { return -1 }
+    if safe != 0 { return 0 }
+    if rule == 51 && ef >= 11 { return if findings == 0 { 1 } else { 0 } }
+    if findings > 0 { 1 } else { 0 }
+}
+
+test "require the expected owner and reject every control warning" {
+    let rule: i32 = 1
+    while rule <= 63 {
+        assert catalog_pair(rule, 10, 1, 0) == 1
+        assert catalog_pair(rule, 10, 1, 1) == 0
+        assert catalog_pair(rule, 10, 0, 0) == 0
+        assert catalog_pair(rule, 11, 1, 1) == 0
+        rule += 1
+    }
+    assert catalog_pair(51, 11, 0, 0) == 1
+    assert catalog_pair(51, 11, 1, 0) == 0
+    assert catalog_pair(64, 10, 1, 0) == -1
+}
+
+test "document delta catches a new warning despite a net reduction" {
+    let out = Vec.filled<i32>(5, 0)
+    assert sample_delta([2, 2, 3], [3, 5], mut out) == 3
+    assert out[0] == -1
+    assert out[1] == -2
+    assert out[2] == 2
+}

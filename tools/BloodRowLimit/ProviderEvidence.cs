@@ -128,7 +128,13 @@ internal static partial class ProviderEvidence
         void Pair(int rule, string unit, int observed, int control)
         {
             if (!seen.Add(rule)) throw new InvalidOperationException($"Duplicate rule {rule}");
-            var pass = Evidence(rule, observed, control) == 1 && Trap() == 0;
+            // Prove the model rejects a contradictory result too. Equal-result rules
+            // must reject zero, while directional rules must reject a reversed pair.
+            var pass = Evidence(rule, observed, control) == 1 && Trap() == 0 &&
+                       Evidence(rule, 0, 0) == 0 && Trap() == 0 &&
+                       (observed == control
+                           ? Evidence(rule, observed, 0) == 0
+                           : Evidence(rule, control, observed) == 0) && Trap() == 0;
             Console.WriteLine($"LC{rule:000}\t{unit}\t{observed}\t{control}\t{(pass ? "OK" : "FAIL")}");
             if (!pass) errors++;
         }

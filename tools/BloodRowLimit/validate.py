@@ -162,12 +162,21 @@ class Run:
                     staged.replace(dll.parent / staged.name)
 
             def check(key, *args, validate=None):
-                return self.step(tfm + "-" + key, ["dotnet", dll, "--" + key, *args], HERE, validate)
+                flag = "--audit-blood" if native and key == "audit" else "--" + key
+                return self.step(tfm + "-" + key, ["dotnet", dll, flag, *args], HERE, validate)
             if native:
+                fixed_passed = False
                 for seed in self.seeds:
+                    # Only the randomized rewrites change between seeds. Retry the
+                    # full sample check if its fixed baseline never succeeded.
                     for key, size in (("samples", self.args.rounds), ("workloads", self.args.chains)):
+                        if key == "samples" and fixed_passed and not size:
+                            continue
                         name = f"{tfm}-{key}" if len(self.seeds) == 1 else f"{tfm}-{key}-{seed}"
-                        self.step(name, ["dotnet", dll, "--" + key, size, seed], HERE)
+                        flag = "--mixed" if key == "samples" and fixed_passed else "--" + key
+                        passed = self.step(name, ["dotnet", dll, flag, size, seed], HERE)
+                        if key == "samples" and passed:
+                            fixed_passed = True
             if self.args.mode == "explore":
                 continue
             check("controls")
