@@ -81,7 +81,7 @@ dotnet build -c Release --no-restore
 cp bin/Release/net10.0/librowlimit.so bin/Release/net11.0/
 for framework in net10.0 net11.0; do
   dll="bin/Release/$framework/BloodRowLimit.dll"
-  for check in --workloads --queries --terminals --samples --waits; do
+  for check in --workloads --queries --terminals --samples --waits --evidence --controls --audit; do
     dotnet "$dll" "$check" || exit 1
   done
   DOTNET_TieredCompilation=0 dotnet "$dll" || exit 1
@@ -121,3 +121,26 @@ The host was a shared Linux x86-64 AMD EPYC 9V74 VM, SDK 10.0.405, runtime 10.0.
 All 60 LC031 raw SQL fixtures, 100 generated arithmetic checks and eight targeted SQLite cases passed in C#. Blood passed eight native tests, type checking and lint. The .NET 10 suite passed 7,090 of 7,094 tests in the initial run. The remaining documentation test passed after correcting the release verification heading. The remaining three scanner tests passed with a separate temporary directory and shared compilation disabled. The sandbox had exposed a Git marker at the root of the default temporary directory.
 
 The rule catalog check passed. Sample verification passed on .NET 8, 9 and 10. The standard Release build succeeded. An additional analyzer build with `-p:ContinuousIntegrationBuild=true` returned the exact same 146 diagnostics on the unchanged and updated source after normalizing checkout paths.
+
+## N+1 checks
+
+Run the benchmark with `--check` and scan its project from the repository root. From this directory run `dotnet run -c Release -f net10.0 -- --nplus /absolute/path/to/scan.sarif` with the native library built. The optional driver checks the scanner against all 154 measured cases. For the 17 original differences it also compares both SQLite counts against [Blood's cardinality model](native/roundtrips.blood). The inputs describe the seed and the query plan by hand. Roslyn resolves calls in the C# analyzer. Blood does not parse C# or infer database cardinalities from source.
+
+## Independent checks across the catalog
+
+[Rule-by-rule observations and limits](Review.md)
+
+Run each check from this directory on the two frameworks shown above. The production assembly and NuGet package have no dependency on this project or its native library.
+
+- `--controls` compiles [63 hand-written controls](SafeControls.cs) against the actual EF references. Each is a case where one rule should stay quiet. The test fails on any matching warning or analyzer crash. Other rules may legitimately have advice for that method.
+- `--samples` checks coverage on the original catalog examples and uses Blood to compare diagnostics after four syntax-preserving rewrites. EF 11 delegates LC051 to EF1004.
+- `--evidence` measures [query behavior](ProviderEvidence.cs), [query shapes and writes](ProviderEvidence.Queries.cs) and [context lifetime and model behavior](ProviderEvidence.Lifetime.cs). The [Blood checks](native/evidence.blood) compare each pair against a separately specified expectation. Each output row gives the rule, unit, original observation, control observation and verdict. An observation of 1 for a failure means the expected exception occurred.
+- `--audit` runs one analyzer at a time on the sample workspace. It also exercises [eligible fix examples](FixProbes.cs). The host excludes EF's analyzers and explicitly disables overlap deferral for LC018 and LC034. LC022 uses an additional core-only EF project because modern relational EF translates nested ToList. A space-separated set of rule IDs after `--audit` limits the run. Each offered action, including each nested alternative, starts from the original solution. The edited project must compile and produce fewer diagnostics from that rule both overall and in the edited document. A missing action for a fixable rule fails the run, except for EF 11's delegated LC051.
+
+The TSV audit output includes median elapsed milliseconds and process-wide managed bytes allocated per analysis. Each measurement follows one warm-up and takes the median of three runs against the same compilation. Timings include Roslyn scheduling and analyzer infrastructure. Compilation setup and code actions are outside the timed region. Shared-machine timings are unsuitable for attributing small speed differences. Allocations include Roslyn's work and exclude native memory. The LC022 core-only project is smaller than the other inputs.
+
+### Evidence boundaries
+
+The controls, published samples and runtime observations are separate programs. The Blood checks validate measured effects and expected relations. They do not implement Roslyn binding. Provider observations cover SQLite on EF Core 10 and 11. DI lifetime validation, frozen membership and ambient transaction flow are CLR checks. Equality of counts or membership checks the represented inputs only. SQL shape and row counts do not establish a faster execution plan. The execution-strategy and concurrency probes deliberately force the relevant conditions. LC056 checks composability without executing a stored procedure. LC054 also checks strict warnings and a retrying strategy on a real migration in a fresh in-memory SQLite database.
+
+The code action audit checks compilation and diagnostic removal on sampled sites. The repository's fixture suite separately checks expected edits, refusal cases and Fix All where covered. Neither establishes semantic equivalence on arbitrary applications. Cache key cardinality, global tracking, model conventions, implicit lazy loading and provider-specific translations can all change a result. The scanner needs the other project's build facts to recognize cross-project calls.

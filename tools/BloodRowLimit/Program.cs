@@ -11,6 +11,30 @@ using Microsoft.CodeAnalysis.Operations;
 using Microsoft.Data.Sqlite;
 using Rule = LinqContraband.Analyzers.LC031_UnboundedQueryMaterialization.UnboundedQueryMaterializationAnalyzer;
 
+if (args is ["--controls"])
+{
+    await SafeControls.Run();
+    return;
+}
+
+if (args is ["--evidence"])
+{
+    await ProviderEvidence.Run();
+    return;
+}
+
+if (args is ["--audit", .. var selected])
+{
+    await CatalogAudit.Run(selected);
+    return;
+}
+
+if (args is ["--nplus", var sarif])
+{
+    NPlusOneChecks.Run(sarif);
+    return;
+}
+
 if (args is ["--workloads"])
 {
     await WorkloadChecks.Run();
@@ -42,7 +66,7 @@ if (args is ["--queries"])
 }
 
 if (args.Length > 0 && args is not ["--baseline", _])
-    throw new ArgumentException("Usage: BloodRowLimit [--baseline path/to/LinqContraband.dll | --queries | --samples | --waits | --terminals | --workloads]");
+    throw new ArgumentException("Usage: BloodRowLimit [--baseline path/to/LinqContraband.dll | --queries | --samples | --waits | --terminals | --workloads | --nplus results.sarif | --evidence | --controls | --audit [rule ...]]");
 
 // Bind once outside the timed loop. The old build is optional and isolated
 // from the installed analyzer despite sharing the same assembly identity.

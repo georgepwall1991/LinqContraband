@@ -1,0 +1,35 @@
+namespace rowlimit
+
+// Evaluate pairs of observed metrics. The first value describes the risky
+// implementation, the second describes its control. Measurements come from
+// EF, SQL text, model metadata, or the runtime for CLR-only recommendations.
+@export("evidence")
+pub fn evidence(rule: i32, observed: i32, control: i32) -> i32 {
+    if observed < 0 || control < 0 { return -1 }
+    match rule {
+        // Both spellings must preserve the result, even where the cost differs.
+        3 | 29 | 33 | 51 | 61 | 62 => { return if observed == control && observed > 0 { 1 } else { 0 } },
+        // Data lost, work skipped, hidden parameters or a missing shape.
+        5 | 18 | 26 | 34 | 37 | 42 | 44 | 45 | 47 | 49 | 50 | 53 | 55 | 58 => {
+            return if observed == 0 && control > 0 { 1 } else { 0 }
+        },
+        // Rows, tracked entities, commands, joins or buffers.
+        2 | 6 | 7 | 9 | 10 | 12 | 17 | 21 | 23 | 25 | 28 | 31 | 32 | 35 | 38 | 39 | 40 | 41 | 43 => {
+            return if observed > control { 1 } else { 0 }
+        },
+        // Translation, lifetime or provider failure, or an unwanted SQL/model feature.
+        1 | 4 | 8 | 11 | 13 | 14 | 15 | 16 | 19 | 20 | 22 | 24 | 27 | 30 | 36 | 46 | 48 | 52 | 54 | 56 | 57 | 59 | 60 | 63 => {
+            return if observed > 0 && control == 0 { 1 } else { 0 }
+        },
+        _ => { return -1 },
+    }
+}
+
+test "controls must distinguish cost and failure from result equality" {
+    assert evidence(7, 6, 1) == 1
+    assert evidence(7, 1, 1) == 0
+    assert evidence(29, 3, 4) == 0
+    assert evidence(45, 0, 3) == 1
+    assert evidence(60, 1, 1) == 0
+    assert evidence(64, 1, 0) == -1
+}
