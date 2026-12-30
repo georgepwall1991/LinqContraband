@@ -44,6 +44,7 @@ public sealed partial class MissingIncludeAnalyzer
                     TargetMethod.ContainingType.Name: "ProxiesExtensions",
                     Arguments.Length: 2
                 } call &&
+                TryGetTopLevelConfigurationExecution(call, model, out var unconditional) && unconditional &&
                 call.Arguments[0].Value is IParameterReferenceOperation builder &&
                 call.Arguments[1].Value.ConstantValue is { HasValue: true, Value: true } &&
                 call.TargetMethod.ContainingNamespace.IsEfCoreRoot() &&
