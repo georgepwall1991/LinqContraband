@@ -1,0 +1,4 @@
+Package {
+    name: "rowlimit"
+    ffi: Ffi { symbols: ["lc031_limited"] }
+}
