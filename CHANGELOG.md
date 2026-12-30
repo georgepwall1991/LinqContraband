@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- LC007 and LC010 can consume opt-in query, query factory and save summaries from a referenced library. Add `<AssemblyMetadata Include="LinqContraband.ExportNPlusOne" Value="true" />` in an item group in the library and install the analyzer in both projects.
+- The optional Blood validation runner accepts `--runs` to exercise distinct reproducible seeds with one build.
+
 ### Fixed
 
 - LC007 and LC010 recognize foreach and per-element callback inputs capped at one element, including LINQ filters and projections after Take(1).

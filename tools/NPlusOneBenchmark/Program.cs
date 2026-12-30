@@ -66,6 +66,16 @@ internal static class Program
                 reportedByType.TryGetValue(benchmarkCase.Name, out var rules) ? rules : Array.Empty<string>()))
             .ToArray();
 
+        var enriched = await CorpusAnalysis.AnalyzeAsync(withSummaries: true);
+        var differences = cases.Where(c => measurements[c.Name].IsNPlusOne != enriched.ContainsKey(c.Name))
+            .Select(c => c.Name).Concat(enriched.Keys.Except(caseNames)).ToArray();
+        if (differences.Length > 0)
+        {
+            Console.Error.WriteLine("Reference assembly differences: " + string.Join(", ", differences));
+            return 2;
+        }
+        Console.WriteLine($"Standalone with generated metadata matched all {cases.Count} measured cases.");
+
         var rendered = Report.Render(results);
         var repoRoot = FindRepoRoot();
         var resultsPath = Path.Combine(repoRoot, "tools", "NPlusOneBenchmark", "results.md");

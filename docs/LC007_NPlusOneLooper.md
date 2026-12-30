@@ -101,7 +101,7 @@ foreach (var id in customerIds)
 LC007 stays quiet on a helper call when:
 - the concrete receiver is unknown and the implementations disagree: one of them reads a list, a dictionary or a cache, is memoized, or has no source to read. An in-memory or caching implementation means the loop may never reach the database;
 - the interface, or the receiver's class, is not declared in the project being analyzed (`IComparer<T>`, a contract from another project), has no implementation here, or has more than eight;
-- the helper exists only as metadata, or its source belongs to another project (the scanner follows those, see "Helpers in another project" below);
+- the helper exists only as metadata without an exported summary, or its source belongs to another project without a summary (the scanner follows those, see "Helpers in another project" below);
 - the query sits in a lambda or local function the helper only declares, such as a cache factory `_cache.GetOrCreateAsync(key, _ => db.Customers.FirstAsync(...))`;
 - the helper is memoized: it calls a cache API (`TryGetValue`, `ContainsKey`, `GetOrAdd`, `GetOrCreate`, any `*Cache*` type), assigns with `??=` or reads with `??` a field or property, or returns early from an `if` that reads a field or property of its own type before the query;
 - the helper's query is inside a loop of its own (reported there once, or exempt there as a batch loop);
@@ -116,7 +116,17 @@ LC007 follows a local interface variable initialized with a concrete repository,
 A dictionary miss followed by a write of the query result under the same property key counts as memoization. A cache keyed by the row’s own primary key still gets a warning. Check distinct-key cardinality for other keys separately. A tracked `Include(o => o.Customer)` can satisfy `db.Customers.Find(o.CustomerId)` through EF's identity map. This heuristic assumes conventional keys and the default tracking behavior. Recheck custom mappings and global tracking settings.
 
 #### Helpers in another project
-A build compiles one project at a time and sees a referenced project as an assembly without method bodies, so LC007 cannot follow a call into another project in the IDE or in `dotnet build`. The [scanner](/LinqContraband/ef-core-query-scanner/) builds the whole solution and can: `dnx LinqContraband.Scan` reports a per-item call as LC007 when its target, in any project of the solution, runs a query. That covers a method or static helper of another project, an interface declared in one project and implemented in another (when every implementation outside test projects runs a query), and a service that calls on into a repository, up to four methods deep. The message reads `'GetById' runs 'Find' in another project on every iteration of the loop`. The loop exemptions on this page, `#pragma warning disable LC007` and the configured severity apply at the call site.
+A normal reference assembly omits method bodies. To make direct calls visible in the IDE and in `dotnet build`, install LinqContraband in both projects and add this item to the **data library** project.
+
+```xml
+<ItemGroup>
+  <AssemblyMetadata Include="LinqContraband.ExportNPlusOne" Value="true" />
+</ItemGroup>
+```
+
+Rebuild the library with SDK assembly info generation enabled. Alternatively put `[assembly: System.Reflection.AssemblyMetadata("LinqContraband.ExportNPlusOne", "true")]` in its source. The generator adds versioned assembly attributes for public, nonvirtual methods on public types. These identify methods by signature and record a query, a save or an EF query factory. The attributes are visible to consumers of the assembly. A factory alone is deferred. LC007 checks where the caller executes it. The analyzer needs no scanner or native library. Libraries built without these attributes remain opaque.
+
+The [scanner](/LinqContraband/ef-core-query-scanner/) builds the whole solution. `dnx LinqContraband.Scan` reports a per-item call as LC007 when its target, in any project of the solution, runs a query. That covers a method or static helper of another project, an interface declared in one project and implemented in another (when every implementation outside test projects runs a query), and a service that calls on into a repository, up to four methods deep. The message reads `'GetById' runs 'Find' in another project on every iteration of the loop`. The loop exemptions on this page, `#pragma warning disable LC007` and the configured severity apply at the call site.
 
 The scanner can also join an external factory whose returns are all EF queries to a per-item terminal in the caller. A factory call by itself is deferred.
 

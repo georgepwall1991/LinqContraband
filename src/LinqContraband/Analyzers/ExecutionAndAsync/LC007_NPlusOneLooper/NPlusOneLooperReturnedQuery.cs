@@ -1,4 +1,5 @@
 using System.Threading;
+using LinqContraband.CrossProject;
 using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -49,11 +50,13 @@ internal static partial class NPlusOneLooperAnalysis
         var method = invocation.TargetMethod;
         if (depth <= 0 ||
             invocation.SemanticModel == null ||
-            !IsQueryType(method.ReturnType) ||
-            (method.ReducedFrom ?? method).OriginalDefinition.DeclaringSyntaxReferences.Length == 0)
+            !IsQueryType(method.ReturnType))
         {
             return false;
         }
+
+        if (!SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, invocation.SemanticModel.Compilation.Assembly))
+            return NPlusOneMetadata.Lookup(method, "F") == "1";
 
         var cache = NPlusOneLooperHelperCache.For(invocation.SemanticModel.Compilation);
         var targets = GetHelperTargets(invocation, cache, cancellationToken);

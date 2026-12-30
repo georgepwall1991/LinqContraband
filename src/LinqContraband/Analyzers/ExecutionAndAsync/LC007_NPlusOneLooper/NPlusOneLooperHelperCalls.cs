@@ -1,4 +1,5 @@
 using System.Threading;
+using LinqContraband.CrossProject;
 using LinqContraband.Extensions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -181,6 +182,9 @@ internal static partial class NPlusOneLooperAnalysis
         NPlusOneLooperHelperCache cache,
         CancellationToken cancellationToken)
     {
+        if (!SymbolEqualityComparer.Default.Equals(helper.ContainingAssembly, cache.Compilation.Assembly))
+            return NPlusOneMetadata.Lookup(helper, cache.MatchExecution == null ? "Q" : "S");
+
         if (!TryGetHelperBody(helper, cache, cancellationToken, out var root))
             return NPlusOneLooperHelperCache.NoExecution;
 

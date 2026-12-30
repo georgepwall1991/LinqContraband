@@ -54,3 +54,7 @@ Write cases from code you have seen in real applications. A case added only beca
 - The package sees only one project's source. The scanner also joins the external project's facts and covers Q85 through Q88 and W12. Building a query alone does not execute it. Q86 requires evidence of both the external EF factory and the caller's terminal operation.
 - The ground truth comes from EF Core 10 on SQLite. Nothing in the corpus depends on SQLite behaviour beyond the `SaveChanges` rule above.
 - The corpus was written for this repository. It shares no code with any other tool's benchmark, so its numbers are not comparable with theirs.
+
+### Standalone cross-project check
+
+Each benchmark run keeps the default report for an ordinary external assembly. A second pass compiles the same external source with [summary export](../../docs/LC007_NPlusOneLooper.md#helpers-in-another-project) enabled, emits a metadata-only reference, then reruns the standalone analyzers on the same corpus. The run fails if any case disagrees with SQLite or a warning falls outside the cases. This measures direct calls without invoking the scanner. It leaves the published baseline unchanged.

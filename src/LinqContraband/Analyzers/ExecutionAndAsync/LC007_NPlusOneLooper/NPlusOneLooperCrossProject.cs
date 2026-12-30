@@ -43,8 +43,8 @@ internal readonly struct CrossProjectCallee
 
 /// <summary>
 /// The pieces of helper tracking that <c>LinqContraband.Scan</c> needs to follow a call from one project into
-/// another. A compiler sees a project reference as an assembly without method bodies, so no analyzer can do this
-/// during a build; the scanner has every project's facts and joins them.
+/// another. For referenced methods without exported summaries the scanner can join the projects' facts,
+/// including interface implementations that the calling project cannot see.
 /// </summary>
 internal static partial class NPlusOneLooperAnalysis
 {

@@ -14,7 +14,7 @@ namespace LinqContraband.CrossProject;
 /// <summary>
 /// Writes what LC007 and LC010 know about each project into the compiler log of a <c>LinqContraband.Scan</c>
 /// build, so the scanner can follow a loop's call from one project into another. A build sees a referenced project
-/// as an assembly without method bodies, so the rules themselves stop at the project boundary: a controller that
+/// as an assembly without method bodies. Without exported summaries, a controller that
 /// loops over <c>ICustomerRepository.GetById</c> is quiet when the repository lives in the infrastructure project.
 /// </summary>
 /// <remarks>
