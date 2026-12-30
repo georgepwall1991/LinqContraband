@@ -89,6 +89,8 @@ internal static partial class NPlusOneLooperAnalysis
                 ExpressionSyntax? target = node switch
                 {
                     AssignmentExpressionSyntax assignment => assignment.Left,
+                    ArgumentSyntax argument when argument.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword => argument.Expression,
+                    RefExpressionSyntax alias => alias.Expression,
                     PrefixUnaryExpressionSyntax prefix when
                         prefix.IsKind(SyntaxKind.PreIncrementExpression) ||
                         prefix.IsKind(SyntaxKind.PreDecrementExpression) => prefix.Operand,

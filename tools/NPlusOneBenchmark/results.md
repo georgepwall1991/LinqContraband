@@ -8,53 +8,42 @@ Every case ran against SQLite with 3 and then 6 customers. A case is a proven N+
 
 | Measure | Cases | Reported | Rate |
 | --- | ---: | ---: | ---: |
-| Recall on proven N+1 cases | 105 | 91 | 86.7% |
-| False positives on proven safe cases | 49 | 3 | 6.1% |
+| Recall on proven N+1 cases | 105 | 100 | 95.2% |
+| False positives on proven safe cases | 49 | 0 | 0.0% |
 
 ## Recall by kind
 
 | Kind | Proven N+1 | Reported | Recall |
 | --- | ---: | ---: | ---: |
-| Query | 67 | 56 | 83.6% |
-| LazyLoad | 21 | 20 | 95.2% |
-| Save | 17 | 15 | 88.2% |
+| Query | 67 | 63 | 94.0% |
+| LazyLoad | 21 | 21 | 100.0% |
+| Save | 17 | 16 | 94.1% |
 
 ## Recall by how the database call is reached
 
 | Reached through | Proven N+1 | Reported | Recall |
 | --- | ---: | ---: | ---: |
-| Direct | 38 | 36 | 94.7% |
+| Direct | 38 | 38 | 100.0% |
 | Lambda | 20 | 20 | 100.0% |
-| Helper | 13 | 12 | 92.3% |
-| QueryableHelper | 6 | 5 | 83.3% |
-| Interface | 9 | 8 | 88.9% |
+| Helper | 13 | 13 | 100.0% |
+| QueryableHelper | 6 | 6 | 100.0% |
+| Interface | 9 | 9 | 100.0% |
 | Virtual | 3 | 3 | 100.0% |
-| Delegate | 3 | 0 | 0.0% |
+| Delegate | 3 | 3 | 100.0% |
 | Mediator | 3 | 3 | 100.0% |
-| CrossMethod | 5 | 4 | 80.0% |
+| CrossMethod | 5 | 5 | 100.0% |
 | CrossProject | 5 | 0 | 0.0% |
 
 ## False positives
 
-- S13_MemoizedLookupOverFixedTable (Query, Direct): LC007
-- S14_FindOnAlreadyTrackedEntities (Query, Direct): LC007
-- S17_LazyReadOnSingleEntity (LazyLoad, Direct): LC045
+None.
 
 ## Missed N+1 cases
 
-- L15_EntitiesReturnedByRepository (LazyLoad, CrossMethod)
-- Q13_CompiledQueryPerElement (Query, Direct)
-- Q44_HelperChainFourDeep (Query, Helper)
-- Q53_QueryableParameter (Query, QueryableHelper)
-- Q66_InterfaceWithDisagreeingImplementations (Query, Interface)
-- Q75_LocalFuncDelegate (Query, Delegate)
-- Q76_CallbackPassedToIterator (Query, Delegate)
-- Q77_DelegateParameter (Query, Delegate)
 - Q85_ExternalRepositoryFind (Query, CrossProject)
 - Q86_ExternalRepositoryQueryable (Query, CrossProject)
 - Q87_ExternalRepositoryInSelect (Query, CrossProject)
 - Q88_ExternalStaticHelper (Query, CrossProject)
-- W09_ExecuteSqlPerElement (Save, Direct)
 - W12_ExternalRepositoryAddAndSave (Save, CrossProject)
 
 ## Every case
@@ -75,7 +64,7 @@ Every case ran against SQLite with 3 and then 6 customers. A case is a proven N+
 | L12_ForLoopIndexer | LazyLoad | Direct | 4 → 7 | N+1 | LC045 |
 | L13_InMemoryGroupByNavigation | LazyLoad | Lambda | 4 → 7 | N+1 | LC045 |
 | L14_InMemoryWhereOnCollection | LazyLoad | Lambda | 4 → 7 | N+1 | LC045 |
-| L15_EntitiesReturnedByRepository | LazyLoad | CrossMethod | 4 → 7 | N+1 |  |
+| L15_EntitiesReturnedByRepository | LazyLoad | CrossMethod | 4 → 7 | N+1 | LC045 |
 | L16_ListPassedToAnotherMethod | LazyLoad | CrossMethod | 4 → 7 | N+1 | LC045 |
 | L17_StreamedQueryLoop | LazyLoad | Direct | 7 → 13 | N+1 | LC045 |
 | L18_NestedLoopOverLazyCollection | LazyLoad | Direct | 3 → 4 | N+1 | LC045 |
@@ -94,7 +83,7 @@ Every case ran against SQLite with 3 and then 6 customers. A case is a proven N+
 | Q10_ExplicitReferenceLoad | Query | Direct | 6 → 9 | N+1 | LC007 |
 | Q11_QueryWhileStreamingAnother | Query | Direct | 7 → 13 | N+1 | LC007 |
 | Q12_RawSqlPerElement | Query | Direct | 4 → 7 | N+1 | LC007 |
-| Q13_CompiledQueryPerElement | Query | Direct | 4 → 7 | N+1 |  |
+| Q13_CompiledQueryPerElement | Query | Direct | 4 → 7 | N+1 | LC007 |
 | Q14_AggregatePerElement | Query | Direct | 7 → 13 | N+1 | LC007 |
 | Q15_BaseQueryBuiltOutsideLoop | Query | Direct | 4 → 7 | N+1 | LC007 |
 | Q16_DoWhileCursor | Query | Direct | 4 → 7 | N+1 | LC007 |
@@ -117,7 +106,7 @@ Every case ran against SQLite with 3 and then 6 customers. A case is a proven N+
 | Q41_InstanceHelper | Query | Helper | 4 → 7 | N+1 | LC007 |
 | Q42_ExtensionMethodHelper | Query | Helper | 4 → 7 | N+1 | LC007 |
 | Q43_LocalFunctionHelper | Query | Helper | 7 → 13 | N+1 | LC007 |
-| Q44_HelperChainFourDeep | Query | Helper | 7 → 13 | N+1 |  |
+| Q44_HelperChainFourDeep | Query | Helper | 7 → 13 | N+1 | LC007 |
 | Q45_ConcreteRepository | Query | Helper | 4 → 7 | N+1 | LC007 |
 | Q46_SealedRepository | Query | Helper | 7 → 13 | N+1 | LC007 |
 | Q47_AsyncHelper | Query | Helper | 4 → 7 | N+1 | LC007 |
@@ -126,7 +115,7 @@ Every case ran against SQLite with 3 and then 6 customers. A case is a proven N+
 | Q50_StaticHelperInAnotherClass | Query | Helper | 7 → 13 | N+1 | LC007 |
 | Q51_HelperReturnsQueryable | Query | QueryableHelper | 4 → 7 | N+1 | LC007 |
 | Q52_QueryableExtensionMethod | Query | QueryableHelper | 4 → 7 | N+1 | LC007 |
-| Q53_QueryableParameter | Query | QueryableHelper | 4 → 7 | N+1 |  |
+| Q53_QueryableParameter | Query | QueryableHelper | 4 → 7 | N+1 | LC007 |
 | Q54_DbSetParameter | Query | QueryableHelper | 4 → 7 | N+1 | LC007 |
 | Q55_RepositoryReturnsQueryable | Query | QueryableHelper | 4 → 7 | N+1 | LC007 |
 | Q56_QueryablePropertyOnService | Query | QueryableHelper | 6 → 9 | N+1 | LC007 |
@@ -136,13 +125,13 @@ Every case ran against SQLite with 3 and then 6 customers. A case is a proven N+
 | Q63_InterfaceInSelectLambda | Query | Interface | 4 → 7 | N+1 | LC007 |
 | Q64_AsyncInterfaceRepository | Query | Interface | 4 → 7 | N+1 | LC007 |
 | Q65_InterfaceFieldInjected | Query | Interface | 4 → 7 | N+1 | LC007 |
-| Q66_InterfaceWithDisagreeingImplementations | Query | Interface | 7 → 13 | N+1 |  |
+| Q66_InterfaceWithDisagreeingImplementations | Query | Interface | 7 → 13 | N+1 | LC007 |
 | Q70_VirtualRepositoryMethod | Query | Virtual | 6 → 9 | N+1 | LC007 |
 | Q71_AbstractMethodOneImplementation | Query | Virtual | 6 → 9 | N+1 | LC007 |
 | Q72_GenericSetHelper | Query | Helper | 6 → 9 | N+1 | LC007 |
-| Q75_LocalFuncDelegate | Query | Delegate | 4 → 7 | N+1 |  |
-| Q76_CallbackPassedToIterator | Query | Delegate | 4 → 7 | N+1 |  |
-| Q77_DelegateParameter | Query | Delegate | 4 → 7 | N+1 |  |
+| Q75_LocalFuncDelegate | Query | Delegate | 4 → 7 | N+1 | LC007 |
+| Q76_CallbackPassedToIterator | Query | Delegate | 4 → 7 | N+1 | LC007 |
+| Q77_DelegateParameter | Query | Delegate | 4 → 7 | N+1 | LC007 |
 | Q80_MediatorSendPerElement | Query | Mediator | 4 → 7 | N+1 | LC007 |
 | Q81_MediatorSendInSelect | Query | Mediator | 4 → 7 | N+1 | LC007 |
 | Q85_ExternalRepositoryFind | Query | CrossProject | 4 → 7 | N+1 |  |
@@ -161,11 +150,11 @@ Every case ran against SQLite with 3 and then 6 customers. A case is a proven N+
 | S10_RetryLoop | Query | Direct | 1 → 1 | safe |  |
 | S11_PagingLoop | Query | Direct | 1 → 1 | safe |  |
 | S12_ChunkedBatches | Query | Direct | 2 → 2 | safe |  |
-| S13_MemoizedLookupOverFixedTable | Query | Direct | 4 → 4 | safe | LC007 |
-| S14_FindOnAlreadyTrackedEntities | Query | Direct | 1 → 1 | safe | LC007 |
+| S13_MemoizedLookupOverFixedTable | Query | Direct | 4 → 4 | safe |  |
+| S14_FindOnAlreadyTrackedEntities | Query | Direct | 1 → 1 | safe |  |
 | S15_LazyContextWithInclude | LazyLoad | Direct | 1 → 1 | safe |  |
 | S16_LazyContextProjection | LazyLoad | Lambda | 1 → 1 | safe |  |
-| S17_LazyReadOnSingleEntity | LazyLoad | Direct | 2 → 2 | safe | LC045 |
+| S17_LazyReadOnSingleEntity | LazyLoad | Direct | 2 → 2 | safe |  |
 | S18_SplitQueryInclude | LazyLoad | Direct | 2 → 2 | safe |  |
 | S19_InMemoryLambdaOverLists | Query | Lambda | 2 → 2 | safe |  |
 | S20_SubqueryInsideServerQuery | Query | Lambda | 1 → 1 | safe |  |
@@ -206,7 +195,7 @@ Every case ran against SQLite with 3 and then 6 customers. A case is a proven N+
 | W06_SealedRepositoryThatSaves | Save | Helper | 7 → 13 | N+1 | LC010 |
 | W07_UnitOfWorkCommitPerElement | Save | Interface | 4 → 7 | N+1 | LC010 |
 | W08_GenericRepositoryAddSaves | Save | Virtual | 4 → 7 | N+1 | LC010 |
-| W09_ExecuteSqlPerElement | Save | Direct | 6 → 9 | N+1 |  |
+| W09_ExecuteSqlPerElement | Save | Direct | 6 → 9 | N+1 | LC007 |
 | W10_ExecuteUpdatePerElement | Save | Direct | 6 → 9 | N+1 | LC007 |
 | W11_ExecuteDeletePerElement | Save | Direct | 13 → 25 | N+1 | LC007 |
 | W12_ExternalRepositoryAddAndSave | Save | CrossProject | 4 → 7 | N+1 |  |

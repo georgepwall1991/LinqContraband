@@ -37,13 +37,16 @@ internal sealed class NPlusOneHelperCallMatch
 /// </summary>
 internal static partial class NPlusOneLooperAnalysis
 {
-    internal const int MaxHelperDepth = 3;
+    internal const int MaxHelperDepth = 4;
 
     public static NPlusOneHelperCallMatch? AnalyzeHelperCall(
         IInvocationOperation invocation,
         NPlusOneLooperHelperCache cache,
         CancellationToken cancellationToken)
     {
+        if (AnalyzeIteratorArguments(invocation, cache, cancellationToken) is { } iterator)
+            return iterator;
+
         var inLoop = invocation.FindEnclosingLoop() != null;
         if (!inLoop && FindPerElementOperator(invocation, out _) == null)
             return null;

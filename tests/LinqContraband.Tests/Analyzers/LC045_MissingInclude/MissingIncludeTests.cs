@@ -159,6 +159,30 @@ namespace TestNamespace
 }";
 
     [Fact]
+    public async Task RepositoryCollection_RespectsIncludesInReturnedQuery()
+    {
+        var test = Usings + @"
+class Repository
+{
+    MyDbContext db = new MyDbContext();
+    public List<Order> All() => db.Orders.ToList();
+    public List<Order> Loaded() => db.Orders.Include(o => o.Customer).ToList();
+}
+class Program
+{
+    void Run(Repository repo)
+    {
+        foreach (var order in repo.All())
+            Console.WriteLine({|#0:order.Customer|}.Name);
+        foreach (var order in repo.Loaded())
+            Console.WriteLine(order.Customer.Name);
+    }
+}
+" + MockNamespace;
+        await VerifyCS.VerifyAnalyzerAsync(test, Diagnostic(0, "Customer", "Order"));
+    }
+
+    [Fact]
     public async Task TestCrime_ForeachOverList_ReferenceNavAccessed_TriggersDiagnostic()
     {
         var test = Usings + @"

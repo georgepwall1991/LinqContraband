@@ -6,6 +6,9 @@ description: "LC045 detects navigation properties read after an EF Core query wi
 
 # LC045: Missing Include on Accessed Navigation
 
+
+LC045 follows a foreach over a repository method that directly returns a materialized EF query in an expression body. It preserves includes from that query. For a single tracked result outside a loop, a direct virtual navigation read can be satisfied by a proxy when the context explicitly enables lazy loading in OnConfiguring. This assumes lazy loading remains enabled and the context remains available. Repeated reads over a collection still need eager loading.
+
 ## In Plain Terms
 
 You ordered a burger but didn't ask for fries. Now either the kitchen makes

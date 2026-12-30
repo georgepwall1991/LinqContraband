@@ -70,7 +70,7 @@ private Task<Customer?> GetCustomerAsync(int id, CancellationToken ct) =>
     _db.Customers.FirstOrDefaultAsync(c => c.Id == id, ct);
 ```
 
-This covers ordinary and static methods, extension methods, local functions and (see below) interface and virtual methods whose source is in the project being analyzed, followed up to three calls deep (loop → `A` → `B` → `C` running the query). The helper's execution must be one LC007 would report if it were written in the loop: `Find`, an explicit load, or a materializer or executor on a provably EF-backed source such as `_db.Customers` or `db.Set<T>()`. The loop exemptions below (batch, drain, polling, retry, `Chunk`, level-by-level loops) apply at the call site exactly as they do to a direct query, and a `while`, `do` or `for` loop whose condition runs a query through a helper (`while (await HasPendingAsync())`) counts as a drain loop.
+This covers ordinary and static methods, extension methods, local functions and (see below) interface and virtual methods whose source is in the project being analyzed, followed up to four calls deep (loop → `A` → `B` → `C` → `D` running the query). The helper's execution must be one LC007 would report if it were written in the loop: `Find`, an explicit load, or a materializer or executor on a provably EF-backed source such as `_db.Customers` or `db.Set<T>()`. The loop exemptions below (batch, drain, polling, retry, `Chunk`, level-by-level loops) apply at the call site exactly as they do to a direct query, and a `while`, `do` or `for` loop whose condition runs a query through a helper (`while (await HasPendingAsync())`) counts as a drain loop.
 
 A call through an interface, or to an `abstract` or `virtual` method, is followed into every implementation the project declares, and reported when all of them run a query:
 
@@ -99,7 +99,7 @@ foreach (var id in customerIds)
 ```
 
 LC007 stays quiet on a helper call when:
-- it goes through an interface or a virtual method and the implementations disagree: one of them reads a list, a dictionary or a cache, is memoized, or has no source to read. An in-memory or caching implementation means the loop may never reach the database;
+- the concrete receiver is unknown and the implementations disagree: one of them reads a list, a dictionary or a cache, is memoized, or has no source to read. An in-memory or caching implementation means the loop may never reach the database;
 - the interface, or the receiver's class, is not declared in the project being analyzed (`IComparer<T>`, a contract from another project), has no implementation here, or has more than eight;
 - the helper exists only as metadata, or its source belongs to another project (the scanner follows those, see "Helpers in another project" below);
 - the query sits in a lambda or local function the helper only declares, such as a cache factory `_cache.GetOrCreateAsync(key, _ => db.Customers.FirstAsync(...))`;
@@ -110,8 +110,15 @@ LC007 stays quiet on a helper call when:
 
 The code fix is not offered for helper calls.
 
+#### Direct calls and known inputs
+LC007 follows a local interface variable initialized with a concrete repository, a directly assigned lambda, and a scalar compiled EF query. It recognizes relational `ExecuteSql` calls. It also checks a source helper that consumes a queryable argument or invokes a callback in a foreach over another parameter. The evidence belongs to the call site, so passing an in-memory sequence elsewhere stays safe.
+
+A dictionary miss followed by a write of the query result under the same property key counts as memoization. Check distinct-key cardinality separately. A tracked `Include(o => o.Customer)` can satisfy `db.Customers.Find(o.CustomerId)` through EF's identity map. This heuristic assumes conventional keys and the default tracking behavior. Recheck custom mappings and global tracking settings.
+
 #### Helpers in another project
 A build compiles one project at a time and sees a referenced project as an assembly without method bodies, so LC007 cannot follow a call into another project in the IDE or in `dotnet build`. The [scanner](/LinqContraband/ef-core-query-scanner/) builds the whole solution and can: `dnx LinqContraband.Scan` reports a per-item call as LC007 when its target, in any project of the solution, runs a query. That covers a method or static helper of another project, an interface declared in one project and implemented in another (when every implementation outside test projects runs a query), and a service that calls on into a repository, up to four methods deep. The message reads `'GetById' runs 'Find' in another project on every iteration of the loop`. The loop exemptions on this page, `#pragma warning disable LC007` and the configured severity apply at the call site.
+
+The scanner can also join an external factory whose returns are all EF queries to a per-item terminal in the caller. A factory call by itself is deferred.
 
 #### Queries a helper returns
 A repository that hands out an `IQueryable` moves the query's root out of sight. LC007 reads a method or property of the project whose type is `IQueryable<T>` or `DbSet<T>` and treats its result as EF-backed when every `return` is:

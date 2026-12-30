@@ -25,6 +25,27 @@ class Repository : IRepository
 ";
 
     [Fact]
+    public Task Dispatch_LocalConstructionSelectsOnlyTheActualImplementation() =>
+        VerifyCS.VerifyAnalyzerAsync(
+            HelperProgram(@"
+    void Run(int[] ids)
+    {
+        IRepository database = new Repository();
+        IRepository memory = new InMemoryRepository();
+        foreach (var id in ids)
+        {
+            _ = {|#0:database.Get(id)|};
+            _ = memory.Get(id);
+        }
+    }
+}
+" + InterfaceRepository + @"
+class InMemoryRepository : IRepository
+{
+    public User Get(int id) => new User();"),
+            HelperCall(0, "Get", "Find"));
+
+    [Fact]
     public Task Dispatch_InterfaceWithOneImplementation_Reports() =>
         VerifyCS.VerifyAnalyzerAsync(
             HelperProgram(@"

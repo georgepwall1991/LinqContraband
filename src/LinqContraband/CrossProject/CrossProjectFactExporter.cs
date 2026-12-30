@@ -156,6 +156,9 @@ public sealed class CrossProjectFactExporter : DiagnosticAnalyzer
         if (method.DeclaredAccessibility == Accessibility.Private && method.ExplicitInterfaceImplementations.Length == 0)
             return;
 
+        if (NPlusOneLooperAnalysis.ExportsEfQuery(method, queries, context.CancellationToken))
+            Report(context.ReportDiagnostic, location, CrossProjectFacts.ReturnsQuery, id);
+
         var query = NPlusOneLooperAnalysis.GetMethodExecution(method, queries, context.CancellationToken);
         if (query.Length > 0)
             Report(context.ReportDiagnostic, location, CrossProjectFacts.RunsQuery, id, query);
@@ -191,6 +194,14 @@ public sealed class CrossProjectFactExporter : DiagnosticAnalyzer
         if (invocation.FindEnclosingLoop() == null &&
             NPlusOneLooperAnalysis.FindPerElementOperator(invocation, out _) == null)
         {
+            return;
+        }
+
+        if (NPlusOneLooperAnalysis.TryGetExternalFactory(invocation, queries, context.CancellationToken, out var factory) &&
+            NPlusOneLooperAnalysis.TryGetPerIterationCallSite(
+                invocation, queries, context.CancellationToken, out var kind, out var op))
+        {
+            ReportCallSite(context, invocation.Syntax, "LC007", "7r", factory, kind, op);
             return;
         }
 

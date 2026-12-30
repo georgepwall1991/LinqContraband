@@ -172,6 +172,8 @@ public class CrossProjectAnalysisTests
                 public static readonly HashSet<string> KnownCities = new() { "London", "Paris" };
                 public static readonly List<int> ReservedIds = new List<int> { 1, 2, 3 };
                 public static readonly Func<Customer, bool> Filter = c => c.Balance > 0;
+                public static readonly Func<ShopContext, int> ReadCount = db => db.Customers.Count();
+                public static List<Customer> All(ShopContext db) => db.Customers.ToList();
 
                 public static void Print(IEnumerable<Customer> customers)
                 {
@@ -381,6 +383,8 @@ public class CrossProjectAnalysisTests
 
                 public void NPlusOne()
                 {
+                    foreach (var row in CustomerHelpers.All(_db))
+                        Console.WriteLine(CustomerHelpers.ReadCount(_db));
                     foreach (var customer in _db.Customers.ToList())
                     {
                         var count = _db.Orders.Count(o => o.CustomerId == customer.Id);

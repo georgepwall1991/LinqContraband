@@ -22,6 +22,9 @@ internal static partial class NPlusOneLooperAnalysis
         NPlusOneLooperHelperCache cache,
         CancellationToken cancellationToken)
     {
+        if (ConcreteImplementation(invocation, cancellationToken) is { } implementation)
+            return ImmutableArray.Create(implementation.OriginalDefinition);
+
         var handlers = GetMediatorHandlerTargets(invocation, cache, cancellationToken);
         if (!handlers.IsEmpty)
             return handlers;

@@ -165,6 +165,15 @@ public sealed partial class MissingIncludeAnalyzer : DiagnosticAnalyzer
         if (accesses == null || accesses.Count == 0)
             return;
 
+        if (!returnsCollection && !query.IsNoTracking && invocation.FindEnclosingLoop() == null &&
+            invocation.FindOwningExecutableRoot() is IMethodBodyOperation &&
+            HasDirectProxySetup(query.ContextType, context))
+        {
+            accesses.RemoveAll(access => IsSingleProxyRead(access, query.EntityType));
+            if (accesses.Count == 0)
+                return;
+        }
+
         AddModelAutoIncludePrefixes(
             query,
             autoIncludeCache,
