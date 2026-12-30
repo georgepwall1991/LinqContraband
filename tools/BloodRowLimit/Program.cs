@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Runtime.Loader;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -10,12 +11,27 @@ using Microsoft.CodeAnalysis.Operations;
 using Microsoft.Data.Sqlite;
 using Rule = LinqContraband.Analyzers.LC031_UnboundedQueryMaterialization.UnboundedQueryMaterializationAnalyzer;
 
-// Keep both the original implementation and the shipped analyzer package unchanged.
+if (args is ["--queries"])
+{
+    await QueryProbes.Run();
+    return;
+}
+
+if (args.Length > 0 && args is not ["--baseline", _])
+    throw new ArgumentException("Usage: BloodRowLimit [--baseline path/to/LinqContraband.dll | --queries]");
+
+// Bind once outside the timed loop. The old build is optional and isolated
+// from the installed analyzer despite sharing the same assembly identity.
 const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;
-var original = typeof(Rule).GetMethod("HasOuterRowLimit", flags)!.CreateDelegate<Func<string, bool>>();
+static Func<string, bool> Bind(Type rule) =>
+    rule.GetMethod("HasOuterRowLimit", flags)!.CreateDelegate<Func<string, bool>>();
+
+var current = Bind(typeof(Rule));
+var original = args.Length == 0 ? null : Bind(new AssemblyLoadContext("baseline")
+    .LoadFromAssemblyPath(Path.GetFullPath(args[1])).GetType(typeof(Rule).FullName!, true)!);
 var extract = typeof(Rule).GetMethod("TryGetConstantSqlText", flags)!.CreateDelegate<ExtractSql>();
 var fixtures = ReadFixtures();
-var probes = CheckSqlite();
+var probes = CheckSqlite(current);
 var inputs = fixtures.Select(f => f.Body).Concat(probes.Select(p =>
     $"return db.Users.FromSqlRaw({SymbolDisplay.FormatLiteral(p.Sql, true)}).ToList();")).ToArray();
 
@@ -45,7 +61,7 @@ foreach (var unexpected in diagnostics.Where(d => d.Id != "LC031"))
     throw new InvalidOperationException(unexpected.ToString());
 
 var corpus = new List<string>();
-int mistakes = 0, candidateMistakes = 0;
+int oldMistakes = 0, candidateMistakes = 0;
 var declarations = tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().ToArray();
 for (int i = 0; i < inputs.Length; i++)
 {
@@ -56,16 +72,23 @@ for (int i = 0; i < inputs.Length; i++)
     var argument = call.Arguments.Single(a => a.Parameter?.Name == "sql");
     bool constant = extract(argument.Value, argument.Parameter!.Type.Name == "FormattableString", out string sql);
     bool reported = diagnostics.Any(d => method.Span.Contains(d.Location.SourceSpan));
-    bool baseline = constant && original(sql);
+    bool bounded = constant && current(sql);
     bool candidate = constant && Blood(sql);
-    if (baseline == reported)
+    if (bounded == reported)
         throw new InvalidOperationException($"Helper and analyzer disagree on {inputs[i]}");
 
     if (i < fixtures.Count)
     {
-        if (candidate != fixtures[i].Bounded || baseline != candidate)
-            throw new InvalidOperationException($"Fixture mismatch on {inputs[i]}");
-        if (constant) corpus.Add(sql);
+        if (bounded != fixtures[i].Bounded)
+            throw new InvalidOperationException($"C# fixture mismatch on {inputs[i]}");
+        if (fixtures[i].Original)
+        {
+            if (candidate != bounded || (constant && original != null && original(sql) != bounded))
+                throw new InvalidOperationException($"Original fixture mismatch on {inputs[i]}");
+            if (constant) corpus.Add(sql);
+        }
+        else if (candidate != bounded)
+            Console.WriteLine($"Blood differs on added fixture: {sql}");
     }
     else
     {
@@ -73,30 +96,34 @@ for (int i = 0; i < inputs.Length; i++)
         bool expected = probe.Bounded;
         if (candidate != probe.Recognized) throw new InvalidOperationException($"Unexpected Blood decision on {sql}");
         if (candidate != expected) candidateMistakes++;
-        if (baseline != expected) mistakes++;
+        if (bounded != expected) throw new InvalidOperationException($"C# disagrees with SQLite on {sql}");
+        if (original != null && original(sql) != expected) oldMistakes++;
         Console.WriteLine($"{sql,-50} LC031 reported={reported,-5} Blood bounded={candidate}");
     }
 }
-Console.WriteLine($"Fixtures passed: {fixtures.Count} ({corpus.Count} reached the SQL helper)");
-Console.WriteLine($"SQLite disagreements: C# {mistakes}/{probes.Count}, Blood {candidateMistakes}/{probes.Count}");
-Benchmark(corpus.ToArray(), original);
+Console.WriteLine($"Fixtures passed: {fixtures.Count} ({corpus.Count} original constant queries timed)");
+Console.WriteLine($"SQLite disagreements: C# 0/{probes.Count}, Blood {candidateMistakes}/{probes.Count}");
+if (original != null) Console.WriteLine($"Original SQLite disagreements: {oldMistakes}/{probes.Count}");
+Benchmark(corpus.ToArray(), current, original);
 
-static List<(string Body, bool Bounded)> ReadFixtures()
+static List<(string Body, bool Bounded, bool Original)> ReadFixtures()
 {
     using var reader = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("RawSqlCases")!);
     var root = CSharpSyntaxTree.ParseText(reader.ReadToEnd()).GetRoot();
-    var fixtures = new List<(string, bool)>();
+    var fixtures = new List<(string Body, bool Bounded, bool Original)>();
     foreach (var attribute in root.DescendantNodes().OfType<AttributeSyntax>().Where(a => a.Name.ToString() == "InlineData"))
     {
         var literal = (LiteralExpressionSyntax)attribute.ArgumentList!.Arguments.Single().Expression;
         string body = literal.Token.ValueText;
-        fixtures.Add((body.Replace("{|LC031:", "").Replace("|}", ""), !body.Contains("{|LC031:")));
+        var test = attribute.Ancestors().OfType<MethodDeclarationSyntax>().Single().Identifier.ValueText;
+        bool original = test is "RawSqlWithOuterRowLimit_IsQuiet" or "RawSqlWithoutOuterRowLimit_StillReports";
+        fixtures.Add((body.Replace("{|LC031:", "").Replace("|}", ""), !body.Contains("{|LC031:"), original));
     }
-    if (fixtures.Count == 0) throw new InvalidOperationException("No SQL fixtures found");
+    if (!fixtures.Any(f => f.Original)) throw new InvalidOperationException("No SQL fixtures found");
     return fixtures;
 }
 
-static List<(string Sql, bool Bounded, bool Recognized)> CheckSqlite()
+static List<(string Sql, bool Bounded, bool Recognized)> CheckSqlite(Func<string, bool> current)
 {
     // Expected cardinality is explicit for each expression, including the
     // offset in SQLite's comma form. Verify against both sizes before scoring.
@@ -112,6 +139,12 @@ static List<(string Sql, bool Bounded, bool Recognized)> CheckSqlite()
     using var command = db.CreateCommand();
     command.CommandText = "CREATE TABLE Users(Id INTEGER)";
     command.ExecuteNonQuery();
+    var expressions = (from a in Enumerable.Range(0, 5)
+                       from b in Enumerable.Range(0, 5)
+                       from op in "+-"
+                       from prefix in new[] { "", "5, " }
+                       select $"SELECT * FROM Users LIMIT {prefix}{a} /* count */ {op} {b}").ToArray();
+    var firstSize = new Dictionary<string, long>();
     foreach (int size in new[] { 100, 1000 })
     {
         command.CommandText = """
@@ -129,22 +162,34 @@ static List<(string Sql, bool Bounded, bool Recognized)> CheckSqlite()
             if (rows != (cap ?? size - offset)) throw new InvalidOperationException($"Unexpected count for {limit}");
             Console.WriteLine($"SQLite {size,4} rows, LIMIT {limit,-22} returned {rows,4}");
         }
+
+        // Each positive result here is <= 8. Only a negative SQLite count
+        // grows when the table grows, including in the offset-first form.
+        foreach (string sql in expressions)
+        {
+            command.CommandText = $"SELECT COUNT(*) FROM ({sql})";
+            long rows = (long)command.ExecuteScalar()!;
+            if (!firstSize.TryAdd(sql, rows) && current(sql) != (firstSize[sql] == rows))
+                throw new InvalidOperationException($"C# arithmetic mismatch for {sql}");
+        }
     }
+    Console.WriteLine($"SQLite arithmetic checks passed: {expressions.Length}");
     return cases.Select(c => ($"SELECT * FROM Users LIMIT {c.Limit}", c.Cap.HasValue, c.Cap.HasValue && c.Limit != "2+3")).ToList();
 }
 
-static void Benchmark(string[] corpus, Func<string, bool> original)
+static void Benchmark(string[] corpus, Func<string, bool> current, Func<string, bool>? original)
 {
     const int rounds = 9, repeats = 2000;
-    var variants = new (string Name, Func<string, bool> Check)[] { ("C#", original), ("Blood + UTF-8 + interop", Blood) };
-    var samples = new[] { new double[rounds], new double[rounds] };
-    var allocated = new long[2];
-    int expected = corpus.Count(original) * repeats;
+    var variants = new List<(string Name, Func<string, bool> Check)> { ("C#", current), ("Blood + UTF-8 + interop", Blood) };
+    if (original != null) variants.Add(("Original C#", original));
+    var samples = variants.Select(_ => new double[rounds]).ToArray();
+    var allocated = new long[variants.Count];
+    int expected = corpus.Count(current) * repeats;
     for (int round = -2; round < rounds; round++)
     {
-        for (int step = 0; step < 2; step++)
+        for (int step = 0; step < variants.Count; step++)
         {
-            int index = (round + step) & 1;
+            int index = (round + step + variants.Count) % variants.Count;
             var check = variants[index].Check;
             int matches = 0;
             long before = GC.GetAllocatedBytesForCurrentThread();
@@ -160,7 +205,7 @@ static void Benchmark(string[] corpus, Func<string, bool> original)
             allocated[index] += bytes;
         }
     }
-    for (int i = 0; i < variants.Length; i++)
+    for (int i = 0; i < variants.Count; i++)
     {
         Array.Sort(samples[i]);
         Console.WriteLine($"{variants[i].Name}: {samples[i][rounds / 2]:F1} median ns/call, " +

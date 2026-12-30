@@ -38,7 +38,7 @@ test "recognize only outer clauses, ignoring quoted or commented text" {
 @derive(Copy, Eq)
 priv enum Token {
     End, Bad, Other, Count, Open, Close, Comma, Semi,
-    Limit, Offset, Top, Percent, With, Ties, Fetch, Direction, Rows, SetOp
+    Limit, Offset, Top, Percent, With, Ties, Fetch, Direction, Rows, SetOp, Exec
 }
 
 priv fn word(c: u8) -> bool {
@@ -61,6 +61,8 @@ priv fn keyword(s: [u8]) -> Token {
         'U' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "UNION") => .SetOp,
         'I' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "INTERSECT") => .SetOp,
         'E' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "EXCEPT") => .SetOp,
+        'E' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "EXEC") ||
+               std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "EXECUTE") => .Exec,
         'M' if std.bytes.eq_ignore_ascii_case(s, 0, s.len(), "MINUS") => .SetOp,
         _ => .Other,
     }
@@ -207,4 +209,20 @@ priv fn bounded(sql: [u8]) -> bool {
         }
     }
     found
+}
+
+// LC056 uses the first unquoted keyword. For this corpus the driver reduces
+// LINQ to pass-throughs (including same-type Cast) and a possible SQL filter.
+@export("exec_composition")
+pub fn exec_composition(sql: [u8], filtered: i32) -> i32 {
+    let i: u64 = 0
+    if filtered != 0 && lex(sql, mut i) == .Exec { 1 } else { 0 }
+}
+
+test "a comment can separate EXEC from its procedure" {
+    assert exec_composition("EXEC/* note */ dbo.GetUsers", 1) == 1
+    assert exec_composition(" -- note\n execute dbo.GetUsers", 1) == 1
+    assert exec_composition("EXEC dbo.GetUsers", 0) == 0
+    assert exec_composition("EXECUTIONS_VIEW", 1) == 0
+    assert exec_composition("SELECT 'EXEC' AS marker", 1) == 0
 }

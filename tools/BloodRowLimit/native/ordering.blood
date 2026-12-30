@@ -1,0 +1,58 @@
+namespace rowlimit
+
+// One byte per operation in a straight-line EF query. The driver compiles the
+// matching LINQ, runs the real analyzers and checks the generated SQLite SQL.
+// Return the diagnostic for the last operation only.
+@export("order_diagnostic")
+pub fn order_diagnostic(ops: [u8]) -> i32 {
+    let ordered = false
+    let unused = false
+    let diagnostic: i32 = 0
+    for op in ops {
+        diagnostic = 0
+        match op {
+            'S' | 'R' => {
+                if unused { diagnostic = 5 }
+                ordered = true
+                unused = true
+            },
+            'D' => {
+                if unused { diagnostic = 50 }
+                ordered = false
+                unused = false
+            },
+            'U' | 'I' | 'E' | 'C' => {
+                ordered = false
+                unused = false
+            },
+            'T' | 'K' => {
+                if !ordered { diagnostic = 15 }
+                // A window consumes the sort but preserves the order of its rows.
+                unused = false
+            },
+            'W' | 'P' | 'N' | 'A' | 'H' | 'V' | 'G' => {},
+            _ => { return -1 },
+        }
+    }
+    diagnostic
+}
+
+test "a page uses the sort and preserves it" {
+    assert order_diagnostic("STT") == 0
+    assert order_diagnostic("SKR") == 0
+    assert order_diagnostic("STD") == 0
+}
+
+test "distinct erases the order even after a page" {
+    assert order_diagnostic("SD") == 50
+    assert order_diagnostic("SDT") == 15
+    assert order_diagnostic("STDT") == 15
+    assert order_diagnostic("SDRT") == 0
+}
+
+test "filters preserve an unconsumed sort" {
+    assert order_diagnostic("SWR") == 5
+    assert order_diagnostic("SWD") == 50
+    assert order_diagnostic("SRD") == 50
+    assert order_diagnostic("SUD") == 0
+}
