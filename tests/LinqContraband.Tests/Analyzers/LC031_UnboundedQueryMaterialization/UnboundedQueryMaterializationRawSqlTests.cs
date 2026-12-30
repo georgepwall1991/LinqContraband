@@ -95,4 +95,33 @@ namespace TestApp
     [InlineData(@"return {|LC031:db.Users.FromSqlRaw(sql).ToList()|};")]
     public Task RawSqlWithoutOuterRowLimit_StillReports(string body) =>
         VerifyCS.VerifyAnalyzerAsync(RawSqlProgram(body));
+
+    [Theory]
+    [InlineData(@"return db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT (10)"").ToList();")]
+    [InlineData(@"return db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT 5, (2)"").ToList();")]
+    [InlineData(@"return db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT ( /* rows */ @n ) OFFSET 3"", n).ToList();")]
+    [InlineData(@"return db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT 2+3"").ToList();")]
+    [InlineData(@"return db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT 8-3; -- five rows"").ToList();")]
+    [InlineData(@"return db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT 0"").ToList();")]
+    [InlineData(@"return db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT (10) FOR UPDATE"").ToList();")]
+    [InlineData(@"return db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT 1 OFFSET 2+3"").ToList();")]
+    public Task RawSqlProvenLimit_IsQuiet(string body) =>
+        VerifyCS.VerifyAnalyzerAsync(RawSqlProgram(body));
+
+    [Theory]
+    [InlineData(@"return {|LC031:db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT 0-1"").ToList()|};")]
+    [InlineData(@"return {|LC031:db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT 5, 0 /* count */ - 1"").ToList()|};")]
+    [InlineData(@"return {|LC031:db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT 1-2 OFFSET 3"").ToList()|};")]
+    [InlineData(@"return {|LC031:db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT 3+1-5"").ToList()|};")]
+    [InlineData(@"return {|LC031:db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT @n - 1"", n).ToList()|};")]
+    [InlineData(@"return {|LC031:db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT (0-1)"").ToList()|};")]
+    [InlineData(@"return {|LC031:db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT 1; SELECT * FROM Users"").ToList()|};")]
+    [InlineData(@"return {|LC031:db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT 2 /* unclosed"").ToList()|};")]
+    [InlineData(@"return {|LC031:db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT 5, (2) - 3"").ToList()|};")]
+    [InlineData(@"return {|LC031:db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT 1 OFFSET 0 UNION SELECT * FROM Users"").ToList()|};")]
+    [InlineData(@"return {|LC031:db.Users.FromSqlRaw(""SELECT TOP 100.0 PERCENT * FROM Users"").ToList()|};")]
+    [InlineData(@"return {|LC031:db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT 9223372036854775807+1"").ToList()|};")]
+    [InlineData(@"return {|LC031:db.Users.FromSqlRaw(""SELECT * FROM Users LIMIT 1-9223372036854775808"").ToList()|};")]
+    public Task RawSqlUnprovenLimit_StillReports(string body) =>
+        VerifyCS.VerifyAnalyzerAsync(RawSqlProgram(body));
 }
