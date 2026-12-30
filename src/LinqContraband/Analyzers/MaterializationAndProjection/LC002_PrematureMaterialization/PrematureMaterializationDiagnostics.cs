@@ -86,7 +86,9 @@ public sealed partial class PrematureMaterializationAnalyzer
         description: Description,
         helpLinkUri: HelpLinkUri);
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule, RedundantRule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule, RedundantRule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     private static ImmutableDictionary<string, string?> CreateProperties(
         string diagnosticKind,

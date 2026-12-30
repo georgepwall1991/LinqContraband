@@ -41,7 +41,9 @@ public sealed partial class SyncBlockerAnalyzer : DiagnosticAnalyzer
         Description,
         helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC008_SyncBlocker.html");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {

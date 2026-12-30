@@ -52,8 +52,9 @@ public sealed class OverwrittenQueryFilterAnalyzer : DiagnosticAnalyzer
         helpLinkUri: HelpLink,
         customTags: WellKnownDiagnosticTags.CompilationEnd);
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
-        ImmutableArray.Create(Rule, CrossMemberRule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule, CrossMemberRule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     internal static string OverwrittenMessage(int count) =>
         $"there are {count} unnamed HasQueryFilter calls, and EF Core keeps only the last one, silently dropping the others. Combine them with && or give each a name (EF Core 10+).";

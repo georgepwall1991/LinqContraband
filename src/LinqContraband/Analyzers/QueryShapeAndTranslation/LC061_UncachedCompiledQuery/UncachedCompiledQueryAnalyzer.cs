@@ -70,7 +70,9 @@ public sealed class UncachedCompiledQueryAnalyzer : DiagnosticAnalyzer
         "Microsoft.VisualStudio.Threading.AsyncLazy`1",
         "Nito.AsyncEx.AsyncLazy`1");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {

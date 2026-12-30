@@ -30,7 +30,9 @@ public sealed partial class AsNoTrackingWithUpdateAnalyzer : DiagnosticAnalyzer
         "Update", "UpdateRange", "Remove", "RemoveRange"
     );
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {

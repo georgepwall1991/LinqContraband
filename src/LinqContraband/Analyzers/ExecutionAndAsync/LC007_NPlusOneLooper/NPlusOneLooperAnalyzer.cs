@@ -94,7 +94,9 @@ public sealed partial class NPlusOneLooperAnalyzer : DiagnosticAnalyzer
         Description,
         helpLinkUri: HelpLinkUri);
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {

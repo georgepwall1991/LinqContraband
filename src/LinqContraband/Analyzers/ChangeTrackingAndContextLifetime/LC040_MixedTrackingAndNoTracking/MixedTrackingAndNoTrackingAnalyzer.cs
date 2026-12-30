@@ -59,7 +59,9 @@ public sealed partial class MixedTrackingAndNoTrackingAnalyzer : DiagnosticAnaly
         "ToHashSetAsync",
         "AsEnumerable");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {

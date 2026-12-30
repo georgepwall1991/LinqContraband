@@ -26,7 +26,9 @@ public sealed partial class MissingCancellationTokenAnalyzer : DiagnosticAnalyze
     private static readonly DiagnosticDescriptor Rule = new(
         DiagnosticId, Title, MessageFormat, Category, DiagnosticSeverity.Info, true, Description, helpLinkUri: RuleCatalog.DocumentationSiteUri + "LC026_MissingCancellationToken.html");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {

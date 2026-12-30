@@ -49,7 +49,9 @@ public sealed partial class MissingWhereBeforeExecuteDeleteUpdateAnalyzer : Diag
         "ExecuteUpdate",
         "ExecuteUpdateAsync");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule, CallerFlowRule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule, CallerFlowRule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {

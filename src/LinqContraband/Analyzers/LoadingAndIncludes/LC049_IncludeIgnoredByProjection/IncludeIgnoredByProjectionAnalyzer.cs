@@ -45,7 +45,9 @@ public sealed partial class IncludeIgnoredByProjectionAnalyzer : DiagnosticAnaly
     private static readonly ImmutableDictionary<string, string?> FluentProperties =
         ImmutableDictionary<string, string?>.Empty.Add(FluentPropertyName, "true");
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
+    private static readonly ImmutableArray<DiagnosticDescriptor> Descriptors = ImmutableArray.Create(Rule);
+
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => Descriptors;
 
     public override void Initialize(AnalysisContext context)
     {
