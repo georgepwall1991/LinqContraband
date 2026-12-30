@@ -17,15 +17,9 @@ namespace Microsoft.EntityFrameworkCore
 {
     public enum EntityState { Detached, Unchanged, Deleted, Modified, Added }
 
-    public class EntityEntry
+    public partial class EntityEntry
     {
         public EntityState State { get; set; }
-        public PropertyEntry Property(string name) => null;
-    }
-
-    public class PropertyEntry
-    {
-        public bool IsModified { get; set; }
     }
 
     public class ChangeTracker
@@ -78,6 +72,14 @@ using System.Threading.Tasks;";
     public async Task PropertyFlag_AfterAttach_PersistsOnlyTheMarkedProperty()
     {
         await VerifyCS.VerifyAnalyzerAsync(Preamble + EfCoreMock + @"
+namespace Microsoft.EntityFrameworkCore
+{
+    public partial class EntityEntry
+    {
+        public PropertyEntry Property(string name) => null;
+    }
+    public class PropertyEntry { public bool IsModified { get; set; } }
+}
 class User { public string Name { get; set; } public string Email { get; set; } }
 class Context : DbContext { public DbSet<User> Users { get; set; } }
 class C
