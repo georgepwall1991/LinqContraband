@@ -1,0 +1,61 @@
+namespace rowlimit
+
+// A three-item input. All filters in this corpus preserve its positive ids.
+// 0/1/2 cap the input, A appends one, B leaves after the first iteration.
+@export("workload")
+pub fn workload(steps: [u8]) -> i32 {
+    let rows: i32 = 3
+    let included = false
+    let automatic = false
+    let tracking = true
+    let loaded = false
+    let active = false
+    for op in steps {
+        match op {
+            '0' => { rows = 0 },
+            '1' if rows > 1 => { rows = 1 },
+            '2' if rows > 2 => { rows = 2 },
+            '1' | '2' | 'W' => {},
+            'A' => { rows += 1 },
+            'B' if rows > 0 => { rows = 1 },
+            'B' => {},
+            'Q' | 'S' => { return rows },
+            'I' => { included = true },
+            'U' => { automatic = true },
+            'G' => { automatic = false },
+            '-' => { tracking = false },
+            '+' => { tracking = true },
+            'L' => {
+                loaded = tracking
+                tracking = true
+            },
+            'C' => { loaded = false },
+            'N' => { return if included || automatic || (loaded && tracking) { 0 } else { 1 } },
+            'T' => { active = true },
+            'J' => { active = false },
+            'X' => { return if active { 1 } else { 0 } },
+            'Y' => { return 0 },
+            _ => { return -1 },
+        }
+    }
+    -1
+}
+
+test "caps must follow expansion to avoid repeated work" {
+    assert workload("1AWQ") == 2
+    assert workload("A1S") == 1
+    assert workload("0BQ") == 0
+    assert workload("2BS") == 1
+}
+
+test "navigation loading and pending operations" {
+    assert workload("IWN") == 0
+    assert workload("WN") == 1
+    assert workload("UGN") == 1
+    assert workload("UGIN") == 0
+    assert workload("-+L-+N") == 0
+    assert workload("LCN") == 1
+    assert workload("TX") == 1
+    assert workload("TJX") == 0
+    assert workload("TY") == 0
+}

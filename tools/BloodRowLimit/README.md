@@ -56,6 +56,16 @@ All five compilations produced 153 observations on EF Core 10 and 152 on EF Core
 
 `--waits` compares two TimeSpan spellings at nine tick counts with [Blood's whole-millisecond model](native/wait.blood). Task.Wait truncates the timeout to whole milliseconds. The analyzer now treats 1 and 9,999 ticks as polls, while -10,000 ticks is the infinite sentinel. The driver checks all 18 decisions and times 50 waits per nonnegative duration on a pending task. It never executes negative waits. Timings are illustrative and never used as assertions.
 
+## Repeated work, navigation loading and concurrency
+
+`--workloads` compiles [109 methods](WorkloadChecks.cs) against EF Core, runs the four Roslyn analyzers, then executes the same methods in isolated SQLite databases. [Blood](native/workload.blood) receives a sequence of operations for each method. The driver checks the runtime result first, then the number of diagnostics on the method.
+
+- LC007 and LC010 each have 14 foreach inputs and four Select callbacks. A reader interceptor counts the SELECTs and SQLite INSERTs with RETURNING. Each save adds one new row. The original analyzers reported 20 loops and four callbacks with at most one command. The append and two-element controls check that genuine repetition still reports.
+- LC045 has 65 cases. A row has a known owner whose key is 1. The driver checks whether the materialized navigation yields that key. It tests explicit and automatic includes, clearing tracked state and 49 combinations of tracking switches on the preload and subsequent query. Nine original decisions disagreed with EF.
+- LC046 has eight cases. An interceptor suspends the first read until the generated method yields to the driver. A second read started on that same context before awaiting the first triggers EF's concurrency exception. Sequential awaits and separate contexts complete successfully. The original rule missed the overlap through a property returning `Set<Row>()`.
+
+These are bounded models. They do not infer arbitrary loop sizes, evaluate arbitrary getters or simulate a database scheduler.
+
 ## Reproduce on Linux x86-64
 
 Install the .NET 11 SDK, .NET 10 runtime and Blood 0.0.28 with its Clang toolchain. Run from this directory. The native library stays in the ignored build folder.
@@ -71,7 +81,7 @@ dotnet build -c Release --no-restore
 cp bin/Release/net10.0/librowlimit.so bin/Release/net11.0/
 for framework in net10.0 net11.0; do
   dll="bin/Release/$framework/BloodRowLimit.dll"
-  for check in --queries --terminals --samples --waits; do
+  for check in --workloads --queries --terminals --samples --waits; do
     dotnet "$dll" "$check" || exit 1
   done
   DOTNET_TieredCompilation=0 dotnet "$dll" || exit 1

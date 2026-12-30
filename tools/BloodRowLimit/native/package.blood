@@ -1,4 +1,4 @@
 Package {
     name: "rowlimit"
-    ffi: Ffi { symbols: ["lc031_limited", "order_diagnostic", "count_existence", "exec_composition", "sample_delta", "wait_blocks", "terminal_diagnostic"] }
+    ffi: Ffi { symbols: ["lc031_limited", "order_diagnostic", "count_existence", "exec_composition", "sample_delta", "wait_blocks", "terminal_diagnostic", "workload"] }
 }
