@@ -1,6 +1,6 @@
 # Testing LinqContraband rules with Blood
 
-The production change is confined to [LC031](../../docs/LC031_UnboundedQueryMaterialization.md). This standalone experiment compares the [managed SQL scanner](../../src/LinqContraband/Analyzers/MaterializationAndProjection/LC031_UnboundedQueryMaterialization/UnboundedQueryMaterializationRawSql.cs) with [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and checks five other rules against EF Core 10.0.15 on SQLite. The NuGet package has no native dependency.
+This standalone experiment compares the [managed SQL scanner](../../src/LinqContraband/Analyzers/MaterializationAndProjection/LC031_UnboundedQueryMaterialization/UnboundedQueryMaterializationRawSql.cs) with [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and checks five other rules against EF Core 10.0.15 on SQLite. The NuGet package has no native dependency.
 
 ## LC031 row limits
 
@@ -27,7 +27,7 @@ The [Blood scanner](native/rowlimit.blood) agrees with the original 39 fixtures.
 
 [QueryProbes.cs](QueryProbes.cs) compiles the same C# used for both Roslyn analysis and EF execution. It checks 241 individual decisions. The [ordering model](native/ordering.blood) tracks whether a sort exists and whether a page has already used it. The [count model](native/counts.blood) classifies comparisons as equivalent to Any, equivalent to !Any, or requiring another predicate. For LC056, the SQL lexer also checks the leading keyword. Blood receives normalized operations. It does not parse C# or resolve symbols.
 
-| Rule | Cases | C# decisions to review | Evidence |
+| Rule | Cases | Original misses | Evidence |
 |---|---:|---:|---|
 | LC015 | 19 | 8 | An earlier sort disappears before Take. EF emits no outer ORDER BY. |
 | LC056 | 40 | 10 | EF rejects composition after a comment adjacent to EXEC or a same-type Cast. |
@@ -35,20 +35,25 @@ The [Blood scanner](native/rowlimit.blood) agrees with the original 39 fixtures.
 | LC050 | 19 | 2 | Distinct drops a sort across AsQueryable or Reverse. |
 | LC003 | 144 | 16 | Four comparisons per Count variant have the same truth table as !Any. |
 
-Blood matched the provider checks in this corpus. All 42 differences were cases where the corresponding C# diagnostic was absent at the target operation. Many are variants of the same pattern. No behavior changes to these five rules are included.
-
-### Priority and boundaries
-
-1. **LC015 is the strongest correctness lead.** `Users.OrderBy(x => x.Age).Distinct().Take(2)` translates to `SELECT DISTINCT ... LIMIT @p` with no outer ordering. The same gap occurs with a filter after Distinct, Take or Skip before Distinct, and after Union, Intersect, Except or Concat. The upstream sort and earlier pagination should both stop counting once a set operation discards order. Another rule can still report on an earlier call.
-2. **LC056 missed 10 translation failures.** `Users.FromSqlRaw("EXEC dbo.GetUsers").Cast<User>().Where(x => x.Id > 0)` still composes over the procedure. A same-type Cast leaves the source unchanged, but the analyzer stops there. A comment right after EXEC or EXECUTE also prevents recognition because the current check expects whitespace. Eight cases involved an adjacent comment and four a same-type Cast, with two overlaps. The driver calls EF Core’s `ToQueryString()` and checks for the non-composable SQL exception. No stored procedure is executed.
-3. **LC003 could recommend fewer counts.** `Count() < 1`, `1 > Count()`, `Count() <= 0` and `0 >= Count()` all mean `!Any()`. The 16 cases span Count, LongCount and their async forms. A future fixer needs to negate the result in all four comparisons. Thresholds that distinguish one row from two should stay quiet.
-4. **LC005 and LC050 have narrower scopes by design.** LC005 misses resets after Where, identity Select, AsNoTracking, TagWith, AsQueryable and Reverse. Changing the later OrderBy to ThenBy can fail to compile or change the primary sort. LC050 stops at AsQueryable and Reverse. Extending it would require proving the provider survives, especially for in-memory AsQueryable calls.
+Blood matched the provider checks in this corpus. All 42 differences were cases where the corresponding C# diagnostic was absent at the target operation. Many are variants of the same pattern. The revised C# rules match all 241 decisions. The driver fails on a discrepancy. LC005 leaves indirect resets for manual review because replacing OrderBy with ThenBy can change intent or fail to compile. LC056 checks translation with ToQueryString without executing a stored procedure.
 
 For ordering, the driver checks the final method name span, compares SQL before and after the last call and executes each query. In these fixtures Age is the first key and Id is the replacement. A nested ORDER BY still matters when it determines a page. The SQL checks depend on the pinned provider's formatting. They do not establish a general SQL parser or uniqueness of sort keys. For count comparisons, six operators, both operand orientations and thresholds 0–2 are tested against 0–3 matching rows. The experiment checks diagnostics only. Automatic fixes need separate validation.
 
+## Catalog comparison
+
+`--samples` compiles the sample Data and Samples directories with Roslyn and EF Core 10. It checks that all 63 catalog IDs fire on the original inputs. It then escapes member names, adds parentheses around chained calls and wraps value-returning simple lambda bodies in parentheses in separate runs. [Blood](native/samples.blood) compares sorted observations by rule, file and line including duplicate warnings. These checks can detect syntax sensitivity but cannot prove that a warning present or absent across all versions is correct. They do not port the remaining analyzers to Blood. Review changes in diagnostic locations and overload resolution before classifying a difference as a bug.
+
+After the LC011 correction for escaped configuration names, all four compilations reported the same 153 observations. This comparison uses line numbers, so it cannot distinguish two warnings of the same rule that trade places on one line.
+
+## LC062 timeout experiment
+
+`--waits` compares the C# analyzer with [Blood's whole-millisecond model](native/wait.blood) for two TimeSpan spellings at six tick values. It also times 50 waits per duration on a pending task. On .NET 10.0.16 and 11.0.1, 50 waits at 9,999 ticks took under 0.1 ms total, while 50 at 10,000 ticks took over 50 ms. Timings are illustrative and never used as assertions.
+
+LC062 reported both `new TimeSpan(ticks)` and `TimeSpan.FromTicks(ticks)` at 1 and 9,999 ticks, where the model predicts polling. The existing `NonZeroTimeoutWait_Reports` test explicitly expects a warning at one tick. This experiment leaves that policy intact. The model covers only nonnegative tick values within the tested range.
+
 ## Reproduce on Linux x86-64
 
-Install the .NET 10 SDK and Blood 0.0.28 with its Clang toolchain. Run from this directory. The native library stays in the ignored build folder.
+Install the .NET 11 SDK, .NET 10 runtime and Blood 0.0.28 with its Clang toolchain. Run from this directory. The native library stays in the ignored build folder.
 
 ```sh
 dotnet restore --locked-mode
@@ -59,11 +64,13 @@ dotnet build -c Release --no-restore
   BLOOD_CPU=haswell blood build --release --emit cdylib -o ../bin/Release/net10.0/librowlimit.so
 )
 dotnet bin/Release/net10.0/BloodRowLimit.dll --queries
+dotnet bin/Release/net10.0/BloodRowLimit.dll --samples
+dotnet bin/Release/net10.0/BloodRowLimit.dll --waits
 DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/BloodRowLimit.dll
 dotnet test ../../tests/LinqContraband.Tests -c Release -f net10.0 --filter FullyQualifiedName~LC031_UnboundedQueryMaterialization
 ```
 
-For a three-way benchmark, build the original analyzer in a separate checkout and supply its trusted assembly. The baseline is loaded in an isolated assembly load context. The two private method names in the driver must track the production implementation.
+For a three-way benchmark, build the original analyzer in a separate checkout and supply its trusted assembly. The baseline is loaded in an isolated assembly load context. The reflected method names in the driver must track the production implementation.
 
 ```sh
 git worktree add --detach ../../../lc031-before 64ce439
@@ -72,7 +79,11 @@ DOTNET_TieredCompilation=0 dotnet bin/Release/net10.0/BloodRowLimit.dll \
   --baseline ../../../lc031-before/src/LinqContraband/bin/Release/netstandard2.0/LinqContraband.dll
 ```
 
-## Performance
+## LC056 performance
+
+The baseline command also times the managed `StartsWithExec` helper on eight unchanged SQL prefixes using the same warmup and rotation policy. With SDK 11.0.101 and runtime 10.0.16, the original and updated pairs were 86.0 → 83.2, 134.1 → 68.2 and 48.6 → 47.9 median ns per call. Both implementations recorded zero managed heap bytes per call on this runtime. The old source builds a keyword array, but removing it produced no measured heap savings. Concurrent tests and the short corpus make the timing too noisy to claim a reliable speedup.
+
+## LC031 performance
 
 Each fresh process times the same 37 original constant SQL strings in fixture order. Each of two warmups and nine timed rounds visits every input 2,000 times per implementation. The order rotates, and the driver checks the number of matches after each round. Results are median nanoseconds per call.
 

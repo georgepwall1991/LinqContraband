@@ -96,6 +96,7 @@ internal static class QueryProbes
             foreach (var row in query) { } // Ensure the provider can execute every shape.
         }
 
+        int orderingDifferences = 0;
         foreach (var (op, id) in new[] { ('R', 5), ('T', 15), ('D', 50) })
         {
             int differences = 0;
@@ -114,6 +115,7 @@ internal static class QueryProbes
                     throw new InvalidOperationException($"Blood/SQL mismatch for {Chain(ops)}\n{sql[ops]}");
                 if (reported == expected) continue;
                 differences++;
+                orderingDifferences++;
                 Console.WriteLine($"LC{id:000} reported={reported} expected={expected} {Chain(ops)}\n{sql[ops]}");
             }
             Console.WriteLine($"LC{id:000}: C# differences {differences}/{prefixes.Length}, Blood differences 0/{prefixes.Length}");
@@ -173,6 +175,8 @@ internal static class QueryProbes
             Console.WriteLine($"LC003 reported={reported} expected={expected} {comparison.Method(i)}");
         }
         Console.WriteLine($"LC003: C# differences {countDifferences}/{counts.Length}, Blood differences 0/{counts.Length}");
+        if (orderingDifferences + countDifferences + rawDifferences != 0)
+            throw new InvalidOperationException("Analyzer decisions differ from provider checks.");
     }
 
     private sealed record RawQuery(string Sql, string Pass, bool Filtered)

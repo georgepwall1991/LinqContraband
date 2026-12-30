@@ -1,0 +1,17 @@
+namespace rowlimit
+
+// Task.Wait(TimeSpan) converts a nonnegative duration to whole milliseconds.
+// Negative sentinel values and durations outside Int32 milliseconds are out of scope.
+@export("wait_blocks")
+pub fn wait_blocks(ticks: i32) -> i32 {
+    if ticks < 0 { return -1 }
+    if ticks < 10000 { return 0 }
+    1
+}
+
+test "whole millisecond boundary" {
+    assert wait_blocks(-1) == -1
+    assert wait_blocks(0) == 0
+    assert wait_blocks(9999) == 0
+    assert wait_blocks(10000) == 1
+}

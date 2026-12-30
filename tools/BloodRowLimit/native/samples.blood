@@ -1,0 +1,34 @@
+namespace rowlimit
+
+// Inputs are packed, sorted (rule, file, line) observations. Preserve
+// multiplicity so losing one of two warnings on the same line is visible.
+@export("sample_delta")
+pub fn sample_delta(before: [u64], after: [u64], mut changes: [i32]) -> i32 {
+    if changes.len() < before.len() + after.len() { return -1 }
+    let i: u64 = 0
+    let j: u64 = 0
+    let n: u64 = 0
+    while i < before.len() || j < after.len() {
+        if i < before.len() && j < after.len() && before[i] == after[j] {
+            i += 1
+            j += 1
+            continue
+        }
+        if j == after.len() || (i < before.len() && before[i] < after[j]) {
+            changes[n] = -(i.to_i32() + 1)
+            i += 1
+        } else {
+            changes[n] = j.to_i32() + 1
+            j += 1
+        }
+        n += 1
+    }
+    n.to_i32()
+}
+
+test "same count but different line and duplicate" {
+    let out = Vec.filled<i32>(6, 0)
+    assert sample_delta([1, 1, 3], [1, 2, 3], mut out) == 2
+    assert out[0] == -2
+    assert out[1] == 2
+}

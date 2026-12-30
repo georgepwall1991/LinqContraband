@@ -11,6 +11,18 @@ using Microsoft.CodeAnalysis.Operations;
 using Microsoft.Data.Sqlite;
 using Rule = LinqContraband.Analyzers.LC031_UnboundedQueryMaterialization.UnboundedQueryMaterializationAnalyzer;
 
+if (args is ["--waits"])
+{
+    await WaitChecks.Run();
+    return;
+}
+
+if (args is ["--samples"])
+{
+    await SampleChecks.Run();
+    return;
+}
+
 if (args is ["--queries"])
 {
     await QueryProbes.Run();
@@ -18,7 +30,7 @@ if (args is ["--queries"])
 }
 
 if (args.Length > 0 && args is not ["--baseline", _])
-    throw new ArgumentException("Usage: BloodRowLimit [--baseline path/to/LinqContraband.dll | --queries]");
+    throw new ArgumentException("Usage: BloodRowLimit [--baseline path/to/LinqContraband.dll | --queries | --samples | --waits]");
 
 // Bind once outside the timed loop. The old build is optional and isolated
 // from the installed analyzer despite sharing the same assembly identity.
@@ -27,8 +39,9 @@ static Func<string, bool> Bind(Type rule) =>
     rule.GetMethod("HasOuterRowLimit", flags)!.CreateDelegate<Func<string, bool>>();
 
 var current = Bind(typeof(Rule));
-var original = args.Length == 0 ? null : Bind(new AssemblyLoadContext("baseline")
-    .LoadFromAssemblyPath(Path.GetFullPath(args[1])).GetType(typeof(Rule).FullName!, true)!);
+var baseline = args.Length == 0 ? null : new AssemblyLoadContext("baseline")
+    .LoadFromAssemblyPath(Path.GetFullPath(args[1]));
+var original = baseline == null ? null : Bind(baseline.GetType(typeof(Rule).FullName!, true)!);
 var extract = typeof(Rule).GetMethod("TryGetConstantSqlText", flags)!.CreateDelegate<ExtractSql>();
 var fixtures = ReadFixtures();
 var probes = CheckSqlite(current);
@@ -104,7 +117,16 @@ for (int i = 0; i < inputs.Length; i++)
 Console.WriteLine($"Fixtures passed: {fixtures.Count} ({corpus.Count} original constant queries timed)");
 Console.WriteLine($"SQLite disagreements: C# 0/{probes.Count}, Blood {candidateMistakes}/{probes.Count}");
 if (original != null) Console.WriteLine($"Original SQLite disagreements: {oldMistakes}/{probes.Count}");
-Benchmark(corpus.ToArray(), current, original);
+Benchmark(corpus.ToArray(), current, original, Blood);
+
+static Func<string, bool> BindExec(Assembly assembly) =>
+    assembly.GetType("LinqContraband.Analyzers.LC056_StoredProcedureComposed.StoredProcedureQuery", true)!
+        .GetMethod("StartsWithExec", BindingFlags.Public | BindingFlags.Static)!.CreateDelegate<Func<string, bool>>();
+
+Console.WriteLine("LC056 SQL prefix check");
+Benchmark(["EXEC dbo.Users", "execute dbo.Users", " -- tag\nEXEC dbo.Users", "/* tag */ SELECT 1",
+    "SELECT Id FROM Users", "EXECUTION", "EX", "EXEC"], BindExec(typeof(Rule).Assembly),
+    baseline == null ? null : BindExec(baseline), null);
 
 static List<(string Body, bool Bounded, bool Original)> ReadFixtures()
 {
@@ -177,10 +199,11 @@ static List<(string Sql, bool Bounded, bool Recognized)> CheckSqlite(Func<string
     return cases.Select(c => ($"SELECT * FROM Users LIMIT {c.Limit}", c.Cap.HasValue, c.Cap.HasValue && c.Limit != "2+3")).ToList();
 }
 
-static void Benchmark(string[] corpus, Func<string, bool> current, Func<string, bool>? original)
+static void Benchmark(string[] corpus, Func<string, bool> current, Func<string, bool>? original, Func<string, bool>? native)
 {
     const int rounds = 9, repeats = 2000;
-    var variants = new List<(string Name, Func<string, bool> Check)> { ("C#", current), ("Blood + UTF-8 + interop", Blood) };
+    var variants = new List<(string Name, Func<string, bool> Check)> { ("C#", current) };
+    if (native != null) variants.Add(("Blood + UTF-8 + interop", native));
     if (original != null) variants.Add(("Original C#", original));
     var samples = variants.Select(_ => new double[rounds]).ToArray();
     var allocated = new long[variants.Count];
