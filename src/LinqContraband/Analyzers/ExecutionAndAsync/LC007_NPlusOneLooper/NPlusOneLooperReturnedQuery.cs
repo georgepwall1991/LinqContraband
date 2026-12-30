@@ -37,7 +37,8 @@ internal static partial class NPlusOneLooperAnalysis
         {
             token.ThrowIfCancellationRequested();
             if (!IsLinqOrEfCoreMethod(step.TargetMethod))
-                return TryGetCrossProjectCallee(step, cache, token, out factory);
+                return NPlusOneMetadata.Lookup(step.TargetMethod, "F") != "1" &&
+                       TryGetCrossProjectCallee(step, cache, token, out factory);
             if (IsAsQueryableInvocation(step) || IsClientBoundaryInvocation(step))
                 return false;
             current = step.GetInvocationReceiver();

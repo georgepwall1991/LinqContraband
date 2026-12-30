@@ -10,6 +10,35 @@ namespace LinqContraband.Tests.CrossProject;
 /// </summary>
 public class CrossProjectScanTests
 {
+    [Fact]
+    public async Task PartialQuerySummary_PreservesSaveInThirdProject()
+    {
+        var service = new ScanProject("Shop.Service", """
+            using Shop.Data;
+            [assembly: System.Reflection.AssemblyMetadata("LinqContraband.NPlusOne.v1.QM:Service.ReadAndPersist(System.Int32)", "Find")]
+            public class Service
+            {
+                public void ReadAndPersist(int id)
+                {
+                    var db = new ShopContext();
+                    var customer = db.Customers.Find(id);
+                    new CustomerRepository(db).Add(customer);
+                }
+            }
+            """);
+        var app = new ScanProject("Shop.Consumer", """
+            class Consumer
+            {
+                void Run(Service service, int[] ids)
+                {
+                    foreach (var id in ids) service.ReadAndPersist(id);
+                }
+            }
+            """);
+        var findings = await CrossProjectScan.FindAsync(Domain, Data, service, app);
+        Assert.Equal("LC010", Assert.Single(findings).Rule);
+    }
+
     private static readonly ScanProject Domain = new("Shop.Domain", """
         namespace Shop.Domain
         {

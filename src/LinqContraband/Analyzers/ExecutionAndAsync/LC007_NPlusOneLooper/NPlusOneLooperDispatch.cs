@@ -56,8 +56,7 @@ internal static partial class NPlusOneLooperAnalysis
         {
             if (method.DeclaringSyntaxReferences.Length == 0)
             {
-                // An opted-in reference carries facts but no bodies. Include factories here
-                // as well so the scanner does not duplicate the caller's terminal diagnostic.
+                // An opted-in reference carries facts but no bodies.
                 return NPlusOneMetadata.HasSummary(method)
                     ? ImmutableArray.Create(method)
                     : ImmutableArray<IMethodSymbol>.Empty;

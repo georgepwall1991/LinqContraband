@@ -208,7 +208,8 @@ public sealed class CrossProjectFactExporter : DiagnosticAnalyzer
         if (!NPlusOneLooperAnalysis.TryGetCrossProjectCallee(invocation, queries, context.CancellationToken, out var callee))
             return;
 
-        if (NPlusOneLooperAnalysis.TryGetPerIterationCallSite(
+        if (NPlusOneMetadata.Lookup(invocation.TargetMethod, "Q").Length == 0 &&
+            NPlusOneLooperAnalysis.TryGetPerIterationCallSite(
                 invocation,
                 queries,
                 context.CancellationToken,
@@ -218,7 +219,8 @@ public sealed class CrossProjectFactExporter : DiagnosticAnalyzer
             ReportCallSite(context, invocation.Syntax, "LC007", "7", callee, queryLoopKind, queryOperator);
         }
 
-        if (SaveChangesInLoopAnalyzer.TryGetPerItemCallSite(
+        if (NPlusOneMetadata.Lookup(invocation.TargetMethod, "S").Length == 0 &&
+            SaveChangesInLoopAnalyzer.TryGetPerItemCallSite(
                 invocation,
                 context.CancellationToken,
                 out var saveLoopKind,
@@ -232,7 +234,7 @@ public sealed class CrossProjectFactExporter : DiagnosticAnalyzer
     {
         var methodReference = (IMethodReferenceOperation)context.Operation;
         var perElementOperator = NPlusOneLooperAnalysis.FindPerElementOperatorTakingDelegate(methodReference);
-        if (perElementOperator == null)
+        if (perElementOperator == null || NPlusOneMetadata.Lookup(methodReference.Method, "Q").Length != 0)
             return;
 
         if (!NPlusOneLooperAnalysis.TryGetCrossProjectCallee(
