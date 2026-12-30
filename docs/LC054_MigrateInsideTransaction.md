@@ -1,7 +1,7 @@
 ---
 layout: default
 title: "LC054: Migrate called inside a user transaction"
-description: "LC054 flags EF Core Database.Migrate() and MigrateAsync() calls inside a transaction begun on the same context, which can cause a warning or failure in EF Core 9 and later."
+description: "LC054 flags Database.Migrate() and MigrateAsync() inside a user transaction on the same EF Core context, which can warn or fail on EF Core 9+."
 ---
 
 # LC054: Migrate called inside a user transaction
