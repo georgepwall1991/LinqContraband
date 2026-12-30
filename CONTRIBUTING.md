@@ -9,6 +9,10 @@ Thank you for your interest in contributing to LinqContraband! This document pro
 - .NET 11 SDK (matching `global.json`), plus .NET 8/9/10/11 runtimes for the full multi-target test suite
 - An IDE with Roslyn support (Visual Studio 2022, JetBrains Rider, or VS Code with C# extension)
 
+### Optional analyzer review
+
+Run the optional [automated analyzer review](tools/BloodRowLimit/README.md#run-the-automated-review) with `python3 tools/BloodRowLimit/validate.py`.
+
 ### Getting Started
 
 1. Fork and clone the repository:

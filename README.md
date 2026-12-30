@@ -279,6 +279,4 @@ Found a new way to smuggle bad queries? [Open an issue](https://github.com/georg
 send a pull request. The [contributing guide](https://github.com/georgepwall1991/LinqContraband/blob/master/CONTRIBUTING.md)
 explains how to add or change a rule.
 
-Run the optional [automated analyzer review](tools/BloodRowLimit/README.md#run-the-automated-review) with `python3 tools/BloodRowLimit/validate.py`.
-
 License: [MIT](https://github.com/georgepwall1991/LinqContraband/blob/master/LICENSE)
