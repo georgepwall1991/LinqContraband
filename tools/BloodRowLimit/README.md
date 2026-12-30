@@ -2,6 +2,34 @@
 
 This standalone experiment compares the [managed SQL scanner](../../src/LinqContraband/Analyzers/MaterializationAndProjection/LC031_UnboundedQueryMaterialization/UnboundedQueryMaterializationRawSql.cs) with [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and tests additional rules with EF Core 10.0.15 and 11.0.1 on SQLite. The NuGet package has no native dependency.
 
+## Run the automated review
+
+From the repository root on Linux x86-64 with Python 3.10+, the .NET 11 SDK, runtimes 8–11 and Blood 0.0.28 with its linker installed, run
+
+```sh
+python3 tools/BloodRowLimit/validate.py
+```
+
+The default run restores locked packages, builds the isolated driver and Blood library, and runs the following checks.
+
+- Discover the catalog and analyze the samples on EF 10 and 11. Compare the original diagnostics with four fixed syntax changes and two seeded combinations. Check safe controls and [behavioral pairs for each rule](Review.md).
+- Generate 64 distinct chains of two to six LINQ operators per target. Compile a query loop and a save loop per chain. Compare predicted iterations in Blood, actual SQLite commands and Roslyn diagnostics. Also run the fixed workload, SQL, ordering, terminal and wait probes.
+- Time the analyzers and record managed allocation estimates. Apply each offered sample action independently, compile the result and require fewer matching diagnostics in the document and project.
+- Check generated docs, the SQLite N+1 corpus, scanner output and package contents. Verify the sample manifest and run the test project for every declared framework.
+
+Each run creates a directory under `artifacts/validation/` with a replay command, `summary.md`, `results.json`, logs and, when the audit and runtime checks complete, `review.csv`. Full runs also save TRX results. Independent steps continue after failures. A failed check returns a nonzero exit code. Pass a new directory name to `--output` to choose the destination. Use `--no-restore` to skip initial restores after setup. The sample verifier still restores its temporary copy.
+
+For shorter iterations, run either command below. Omit the seed to explore new combinations. Reproduce with the same checkout and SDK.
+
+```sh
+python3 tools/BloodRowLimit/validate.py --mode explore --seed 1729 --chains 128 --rounds 2
+python3 tools/BloodRowLimit/validate.py --mode review --seed 1729
+```
+
+Explore runs only the sample transformations and loop workloads after setup. Review skips the framework tests and sample builds. Seed 1729 with 128 chains exposed 22 erroneous LC007 and LC010 warnings when one item was added to an empty sequence. The driver prints the C# body and plan on a mismatch.
+
+Generated syntax checks test consistency. Only the loop generator creates new runtime workloads. Extending provider coverage to new rules requires an independent expected behavior and a control. A mismatch needs review before changing a rule or accepting new expectations. The runner leaves production source and expectations unchanged. Timings include Roslyn and depend on machine load. Code action checks cannot prove semantic equivalence for every application.
+
 ## LC031 row limits
 
 The old scanner at `64ce439` built a list of uppercase strings. It accepted the start of a count without checking what followed. The new C# scanner reads tokens directly from the original string and checks the complete count. It also handles a single addition or subtraction of integer literals when the result is nonnegative and fits in a signed 64-bit integer.

@@ -90,9 +90,38 @@ internal static class WorkloadChecks
         }
     }
 
-    public static async Task Run()
+    // Positive ids keep these Where, Select and sorting operators cardinality-neutral.
+    // Keep the generated C# and the independent Blood instruction stream together.
+    private static IEnumerable<Probe> Generate(int count, int seed)
     {
-        var probes = Cases().ToArray();
+        var random = new Random(seed);
+        (char Op, string Code)[] operations =
+        [
+            ('0', ".Take(0)"), ('1', ".Take(1)"), ('2', ".Take(2)"), ('A', ".Append(4)"),
+            ('A', ".Prepend(5)"), ('W', ".Select(n => n)"), ('W', ".Where(n => n > 0)"),
+            ('W', ".Reverse()"), ('W', ".OrderBy(n => n)"), ('W', ".ToArray()")
+        ];
+        var seen = new HashSet<string>();
+        for (int i = 0; i < count;)
+        {
+            string source = "ids", plan = "";
+            int length = random.Next(2, 7);
+            for (int j = 0; j < length; j++)
+            {
+                var step = operations[random.Next(operations.Length)];
+                source += step.Code;
+                plan += step.Op;
+            }
+            if (!seen.Add(source)) continue;
+            i++;
+            yield return new(7, plan + "Q", $"foreach (var id in {source}) _ = db.Rows.Count(r => r.Id == id); return 0;");
+            yield return new(10, plan + "S", $"foreach (var id in {source}) {{ db.Rows.Add(new Row {{ OwnerId = 1 }}); db.SaveChanges(); }} return 0;");
+        }
+    }
+
+    public static async Task Run(int count = 0, int seed = 0)
+    {
+        var probes = Cases().Concat(Generate(count, seed)).ToArray();
         var methods = probes.Select((p, i) =>
             $"public static async Task<int> P{i}(Db db, Db other, int[] ids) {{ {p.Body} }}");
         var tree = CSharpSyntaxTree.ParseText($$"""
@@ -165,12 +194,17 @@ internal static class WorkloadChecks
             {
                 actual = 1;
             }
-            if (actual != expected) throw new InvalidOperationException($"EF={actual} Blood={expected} {p.Body}");
+            if (actual != expected)
+            {
+                differences++;
+                Console.WriteLine($"LC{p.Rule:000} seed={seed} plan={p.Steps} EF={actual} Blood={expected} {p.Body}");
+                continue;
+            }
             int reported = findings.Count(d => d.Id == $"LC{p.Rule:000}" && declarations[$"P{i}"].Span.Contains(d.Location.SourceSpan));
             bool shouldReport = p.Rule is 7 or 10 ? actual > 1 : actual == 1;
             if (reported == (shouldReport ? 1 : 0)) continue;
             differences++;
-            Console.WriteLine($"LC{p.Rule:000} reported={reported} observed={actual} {p.Body}");
+            Console.WriteLine($"LC{p.Rule:000} seed={seed} plan={p.Steps} reported={reported} observed={actual} {p.Body}");
         }
         Console.WriteLine($"Workloads: {differences} differences across {probes.Length} cases");
         if (differences != 0) throw new InvalidOperationException("Workload differences");

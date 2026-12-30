@@ -11,6 +11,16 @@ using Microsoft.CodeAnalysis.Operations;
 using Microsoft.Data.Sqlite;
 using Rule = LinqContraband.Analyzers.LC031_UnboundedQueryMaterialization.UnboundedQueryMaterializationAnalyzer;
 
+if (args is ["--samples" or "--workloads", var size, var randomSeed])
+{
+    if (!int.TryParse(size, out int n) || n < 0 || n > (args[0] == "--samples" ? 100 : 1000) ||
+        !int.TryParse(randomSeed, out int seed))
+        throw new ArgumentException("Expected a bounded count and a signed 32-bit seed");
+    if (args[0] == "--samples") await SampleChecks.Run(n, seed);
+    else await WorkloadChecks.Run(n, seed);
+    return;
+}
+
 if (args is ["--controls"])
 {
     await SafeControls.Run();

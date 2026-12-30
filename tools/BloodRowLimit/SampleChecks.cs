@@ -8,7 +8,7 @@ using Microsoft.CodeAnalysis.Diagnostics;
 
 internal static class SampleChecks
 {
-    public static async Task Run()
+    public static async Task Run(int rounds = 0, int seed = 0)
     {
         var root = Path.GetFullPath("../../samples/LinqContraband.Sample");
         var files = new[] { "Data", "Samples" }.SelectMany(dir =>
@@ -37,10 +37,11 @@ internal static class SampleChecks
         var original = CSharpCompilation.Create("Samples", sources.Append(imports), refs,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
 
-        async Task<ulong[]> Analyze(string variant)
+        async Task<ulong[]> Analyze(string variant, int? variantSeed = null)
         {
+            var random = variantSeed.HasValue ? new Random(variantSeed.Value) : null;
             var trees = sources.Select(tree => variant == "original" ? tree :
-                CSharpSyntaxTree.ParseText(new Rewrite(variant, original.GetSemanticModel(tree)).Visit(tree.GetRoot())!.ToFullString(), path: tree.FilePath));
+                CSharpSyntaxTree.ParseText(new Rewrite(variant, original.GetSemanticModel(tree), random).Visit(tree.GetRoot())!.ToFullString(), path: tree.FilePath)).ToArray();
             var compilation = CSharpCompilation.Create("Samples", trees.Append(imports), refs,
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
             foreach (var d in compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error))
@@ -64,9 +65,12 @@ internal static class SampleChecks
 
         var baseline = await Analyze("original");
         int totalChanges = 0;
-        foreach (var mode in new[] { "escaped identifiers", "parenthesized receivers", "parenthesized calls", "parenthesized lambdas" })
+        string[] modes = ["escaped identifiers", "parenthesized receivers", "parenthesized calls", "parenthesized lambdas"];
+        for (int i = 0; i < modes.Length + rounds; i++)
         {
-            var actual = await Analyze(mode);
+            int? variantSeed = i < modes.Length ? null : unchecked(seed + i - modes.Length);
+            var mode = variantSeed.HasValue ? $"mixed seed {variantSeed}" : modes[i];
+            var actual = await Analyze(mode, variantSeed);
             var changes = new int[baseline.Length + actual.Length];
             int n = Compare(baseline, (nuint)baseline.Length, actual, (nuint)actual.Length, changes, (nuint)changes.Length);
             if (Trap() != 0 || n < 0) throw new InvalidOperationException("Blood comparison failed");
@@ -81,11 +85,14 @@ internal static class SampleChecks
         if (totalChanges != 0) throw new InvalidOperationException("Sample diagnostics changed");
     }
 
-    private sealed class Rewrite(string mode, SemanticModel model) : CSharpSyntaxRewriter
+    private sealed class Rewrite(string mode, SemanticModel model, Random? random) : CSharpSyntaxRewriter
     {
+        // For a mixed round, choose independently at each eligible syntax node.
+        private bool Apply(string transformation) => random == null ? mode == transformation : random.Next(2) == 0;
+
         public override SyntaxToken VisitToken(SyntaxToken token)
         {
-            if (mode == "escaped identifiers" && token.IsKind(SyntaxKind.IdentifierToken) &&
+            if (Apply("escaped identifiers") && token.IsKind(SyntaxKind.IdentifierToken) &&
                 token.Parent?.FirstAncestorOrSelf<AttributeSyntax>() == null &&
                 !token.IsMissing && SyntaxFacts.GetContextualKeywordKind(token.ValueText) == SyntaxKind.None)
                 return SyntaxFactory.Identifier(token.LeadingTrivia, SyntaxKind.IdentifierToken,
@@ -96,10 +103,10 @@ internal static class SampleChecks
         public override SyntaxNode VisitMemberAccessExpression(MemberAccessExpressionSyntax node)
         {
             var result = (MemberAccessExpressionSyntax)base.VisitMemberAccessExpression(node)!;
-            if (mode == "parenthesized receivers" && result.Expression is IdentifierNameSyntax id &&
+            if (Apply("parenthesized receivers") && result.Expression is IdentifierNameSyntax id &&
                 model.GetSymbolInfo(node.Expression).Symbol is ILocalSymbol or IParameterSymbol)
                 return result.WithExpression(SyntaxFactory.ParenthesizedExpression(id.WithoutTrivia()).WithTriviaFrom(id));
-            if (mode == "parenthesized calls" && result.Expression is InvocationExpressionSyntax call &&
+            if (Apply("parenthesized calls") && result.Expression is InvocationExpressionSyntax call &&
                 !node.Ancestors().OfType<ConditionalAccessExpressionSyntax>().Any())
                 return result.WithExpression(SyntaxFactory.ParenthesizedExpression(call.WithoutTrivia()).WithTriviaFrom(call));
             return result;
@@ -108,7 +115,7 @@ internal static class SampleChecks
         public override SyntaxNode VisitSimpleLambdaExpression(SimpleLambdaExpressionSyntax node)
         {
             var result = (SimpleLambdaExpressionSyntax)base.VisitSimpleLambdaExpression(node)!;
-            if (mode != "parenthesized lambdas" || result.Body is not ExpressionSyntax body ||
+            if (!Apply("parenthesized lambdas") || result.Body is not ExpressionSyntax body ||
                 body is ThrowExpressionSyntax or AssignmentExpressionSyntax ||
                 model.GetSymbolInfo(node).Symbol is not IMethodSymbol { ReturnsVoid: false }) return result;
             return result.WithBody(SyntaxFactory.ParenthesizedExpression(body.WithoutTrivia()).WithTriviaFrom(body));

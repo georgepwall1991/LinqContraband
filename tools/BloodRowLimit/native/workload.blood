@@ -42,6 +42,8 @@ pub fn workload(steps: [u8]) -> i32 {
 }
 
 test "caps must follow expansion to avoid repeated work" {
+    assert workload("0AWQ") == 1
+    assert workload("0AAS") == 2
     assert workload("1AWQ") == 2
     assert workload("A1S") == 1
     assert workload("0BQ") == 0
