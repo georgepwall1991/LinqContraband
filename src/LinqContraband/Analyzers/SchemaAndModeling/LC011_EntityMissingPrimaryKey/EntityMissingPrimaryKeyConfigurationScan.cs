@@ -121,9 +121,9 @@ public sealed partial class EntityMissingPrimaryKeyAnalyzer
 
                 var methodName = invocation.Expression switch
                 {
-                    MemberAccessExpressionSyntax access => access.Name.Identifier.Text,
-                    IdentifierNameSyntax identifier => identifier.Identifier.Text,
-                    GenericNameSyntax generic => generic.Identifier.Text,
+                    MemberAccessExpressionSyntax access => access.Name.Identifier.ValueText,
+                    IdentifierNameSyntax identifier => identifier.Identifier.ValueText,
+                    GenericNameSyntax generic => generic.Identifier.ValueText,
                     _ => null
                 };
                 if (methodName == null)

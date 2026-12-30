@@ -405,4 +405,16 @@ namespace LinqContraband.Test
 
         await testObj.RunAsync();
     }
+
+    [Theory]
+    [InlineData("query.Count() < 1")]
+    [InlineData("query.@Count() < 1")]
+    [InlineData("1 > query.LongCount()")]
+    [InlineData("query.LongCount() <= 0")]
+    [InlineData("0 >= query.Count()")]
+    public Task EmptyComparison_NegatesAny(string comparison)
+    {
+        const string prefix = Usings + "class C { bool Empty(IQueryable<int> query) => ";
+        return VerifyFix(prefix + "{|LC003:" + comparison + "|}; }", prefix + "!(query.Any()); }");
+    }
 }

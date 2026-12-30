@@ -82,4 +82,14 @@ public class StoredProcedureComposedFixerTests
 
         await new CodeFixTest { TestCode = before, FixedCode = after, BatchFixedCode = after }.RunAsync();
     }
+
+    [Theory]
+    [InlineData("EXEC/* note */ dbo.GetBlogs", "")]
+    [InlineData("EXECUTE dbo.GetBlogs", ".Cast<Blog>()")]
+    public Task ComposedAfterBoundary_FixesBeforeFilter(string sql, string step)
+    {
+        var prefix = "var rows = db.Blogs.FromSqlRaw(\"" + sql + "\")" + step;
+        return VerifyFixAsync(prefix + ".{|LC056:Where|}(b => b.Rating > 3).ToList();",
+            prefix + ".AsEnumerable().Where(b => b.Rating > 3).ToList();");
+    }
 }

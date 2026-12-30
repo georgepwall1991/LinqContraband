@@ -8,6 +8,12 @@ namespace LinqContraband.Analyzers.LC015_MissingOrderBy;
 
 public sealed partial class MissingOrderByAnalyzer
 {
+    // A set operation discards both the ordering and the meaning of an
+    // earlier page for a later Skip/Take. A new OrderBy starts a fresh order.
+    private static bool ResetsOrdering(IMethodSymbol method) =>
+        method.Name is "Distinct" or "Union" or "Intersect" or "Except" or "Concat" &&
+        method.ContainingType.ToDisplayString() == "System.Linq.Queryable";
+
     private bool HasPaginationUpstream(
         IOperation operation,
         LocalValueCache localValueCache,
@@ -48,6 +54,8 @@ public sealed partial class MissingOrderByAnalyzer
 
             if (current is IInvocationOperation inv)
             {
+                if (ResetsOrdering(inv.TargetMethod))
+                    return null;
                 if (PaginationMethods.Contains(inv.TargetMethod.Name))
                     return inv;
 
@@ -94,6 +102,8 @@ public sealed partial class MissingOrderByAnalyzer
             if (current is IInvocationOperation inv)
             {
                 var method = inv.TargetMethod;
+                if (ResetsOrdering(method))
+                    return false;
                 if (SortingMethods.Contains(method.Name) && method.ReturnType.IsIQueryable())
                     return true;
 

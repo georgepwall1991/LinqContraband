@@ -42,6 +42,8 @@ Use `AsAsyncEnumerable()` for an asynchronous pipeline. If the filter matters fo
 
 ## Analyzer Logic
 
+A same-type Cast leaves the procedure query unchanged, so the rule follows it to a later composing call. A SQL comment can immediately follow EXEC or EXECUTE, as in `EXEC/* note */ dbo.GetUsers`.
+
 ### ID: `LC056`
 ### Category: `Correctness`
 ### Severity: `Warning`

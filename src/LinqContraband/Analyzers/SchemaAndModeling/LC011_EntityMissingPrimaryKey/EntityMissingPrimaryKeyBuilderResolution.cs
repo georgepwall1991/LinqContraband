@@ -125,7 +125,7 @@ public sealed partial class EntityMissingPrimaryKeyAnalyzer
                 continue;
 
             if (ancestor.Parent is not ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax invocation } } ||
-                invocation.Expression is not MemberAccessExpressionSyntax { Name: GenericNameSyntax { Identifier.Text: "Entity" } genericName } ||
+                invocation.Expression is not MemberAccessExpressionSyntax { Name: GenericNameSyntax { Identifier.ValueText: "Entity" } genericName } ||
                 genericName.TypeArgumentList.Arguments.Count != 1)
             {
                 return false;

@@ -102,7 +102,11 @@ internal static class StoredProcedureQuery
             case "System.Linq.Queryable":
                 if (method.Name is "AsQueryable" || IsIdentitySelect(invocation)) return Step.PassThrough;
                 // Cast<T> to the same type can be a no-op in EF Core, so it is not treated as composition.
-                return method.Name == "Cast" ? Step.Stop : Step.Composes;
+                if (method.Name != "Cast") return Step.Composes;
+                var source = GetSource(invocation)?.Type as INamedTypeSymbol;
+                return source?.TypeArguments.Length == 1 && method.TypeArguments.Length == 1 &&
+                       SymbolEqualityComparer.Default.Equals(source.TypeArguments[0], method.TypeArguments[0])
+                    ? Step.PassThrough : Step.Stop;
             case EfNamespace + ".EntityFrameworkQueryableExtensions":
             case EfNamespace + ".RelationalQueryableExtensions":
                 if (EfPassThrough.Contains(method.Name)) return Step.PassThrough;
@@ -168,15 +172,16 @@ internal static class StoredProcedureQuery
             break;
         }
 
-        foreach (var keyword in new[] { "EXECUTE", "EXEC" })
-        {
-            if (string.Compare(sql, index, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase) == 0 &&
-                (index + keyword.Length == sql.Length || char.IsWhiteSpace(sql[index + keyword.Length])))
-            {
-                return true;
-            }
-        }
+        return Matches("EXEC") || Matches("EXECUTE");
 
-        return false;
+        bool Matches(string keyword)
+        {
+            var end = index + keyword.Length;
+            return end <= sql.Length &&
+                   string.Compare(sql, index, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase) == 0 &&
+                   (end == sql.Length || char.IsWhiteSpace(sql[end]) ||
+                    string.CompareOrdinal(sql, end, "/*", 0, 2) == 0 ||
+                    string.CompareOrdinal(sql, end, "--", 0, 2) == 0);
+        }
     }
 }

@@ -18,6 +18,8 @@ public sealed partial class MissingOrderByAnalyzer
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            if (ResetsOrdering(downstream.TargetMethod))
+                return false;
             if (SortingMethods.Contains(downstream.TargetMethod.Name))
             {
                 return !HasPaginationAfterDownstreamSort(

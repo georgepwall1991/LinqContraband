@@ -93,7 +93,7 @@ public sealed partial class EntityMissingPrimaryKeyAnalyzer
                 // builder.HasMany(...).WithMany(...).UsingEntity<CollectionItem>(...) inside an
                 // IEntityTypeConfiguration<Collection>: EF Core keys the join entity by convention with the
                 // composite of its two foreign keys, as it does when the call is in OnModelCreating.
-                if (memberAccess.Name is GenericNameSyntax { Identifier.Text: "UsingEntity", TypeArgumentList.Arguments.Count: 1 } usingEntity &&
+                if (memberAccess.Name is GenericNameSyntax { Identifier.ValueText: "UsingEntity", TypeArgumentList.Arguments.Count: 1 } usingEntity &&
                     IsEntityFrameworkCoreMethod(invocation, syntax, compilationModel, ref semanticModel, ref semanticModelResolved, cancellationToken) &&
                     compilationModel.FindType(usingEntity.TypeArgumentList.Arguments[0], cancellationToken) is { } joinEntity)
                 {
@@ -107,7 +107,7 @@ public sealed partial class EntityMissingPrimaryKeyAnalyzer
                     continue;
                 }
 
-                var methodName = memberAccess.Name.Identifier.Text;
+                var methodName = memberAccess.Name.Identifier.ValueText;
                 if (methodName == "HasKey")
                     hasKey = true;
                 if (methodName == "HasNoKey")

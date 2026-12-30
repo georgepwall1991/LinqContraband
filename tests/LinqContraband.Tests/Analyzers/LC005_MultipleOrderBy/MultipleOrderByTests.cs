@@ -406,4 +406,18 @@ class Test
 }";
         await VerifyCS.VerifyCodeFixAsync(test, fix);
     }
+
+    [Theory]
+    [InlineData("Where(x => x.Id > 0)")]
+    [InlineData("Select(x => x)")]
+    [InlineData("AsNoTracking()")]
+    [InlineData("AsQueryable()")]
+    [InlineData("Reverse()")]
+    public Task ResetThroughEfChain_ReportsWithoutThenBy(string step)
+    {
+        var source = LC050_OrderByBeforeDistinct.OrderByBeforeDistinctTests.Wrap(
+            "var a = db.Orders.OrderBy(o => o.PlacedAt)." + step + ".{|LC005:OrderBy|}(o => o.Id);" +
+            "var b = db.Orders.OrderBy(o => o.PlacedAt).Take(2).OrderBy(o => o.Id);");
+        return new CodeFixTest { TestCode = source, FixedCode = source }.RunAsync();
+    }
 }

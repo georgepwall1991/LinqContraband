@@ -488,6 +488,7 @@
         "Samples/LC050_OrderByBeforeDistinct/OrderByBeforeDistinctSample.cs"
       ],
       "ruleIds": [
+        "LC015",
         "LC050"
       ]
     },

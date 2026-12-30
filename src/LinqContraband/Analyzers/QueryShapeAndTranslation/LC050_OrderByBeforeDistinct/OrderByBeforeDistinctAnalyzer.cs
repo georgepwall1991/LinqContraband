@@ -87,11 +87,13 @@ public sealed class OrderByBeforeDistinctAnalyzer : DiagnosticAnalyzer
                         return IsInMemoryQueryable(invocation) ? null : invocation;
                     case "ThenBy":
                     case "ThenByDescending":
+                    case "Reverse":
+                    case "AsQueryable":
                     case "Where":
                     case "Select":
                         break;
                     default:
-                        // Skip/Take/First and friends keep the ordering meaningful; AsQueryable and other operators
+                        // Skip/Take/First and friends keep the ordering meaningful; other operators
                         // leave the provider or the shape unproven.
                         return null;
                 }
@@ -118,7 +120,8 @@ public sealed class OrderByBeforeDistinctAnalyzer : DiagnosticAnalyzer
         while (current is IInvocationOperation invocation)
         {
             var method = invocation.TargetMethod.ReducedFrom ?? invocation.TargetMethod;
-            if (method.Name == "AsQueryable" && method.ContainingType?.ToDisplayString() == "System.Linq.Queryable")
+            if (method.Name == "AsQueryable" && method.ContainingType?.ToDisplayString() == "System.Linq.Queryable" &&
+                invocation.GetInvocationReceiver()?.Type.IsIQueryable() != true)
                 return true;
 
             var receiver = invocation.GetInvocationReceiver();
