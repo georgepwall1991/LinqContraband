@@ -88,7 +88,7 @@ dataflow proof to avoid noisy warnings.
 
 ## Analyzer Logic
 
-For a query rooted in a DbSet, the rule also follows Where, Select, Reverse, AsQueryable, tracking switches and query tags. These indirect resets require manual review because the intermediate result may no longer support ThenBy.
+For a query rooted in a DbSet, the rule also follows Where, Select, Reverse, AsQueryable, tracking switches and query tags. These indirect resets require manual review because the intermediate result may no longer support ThenBy. Coverage pins leftover EF pass-through names the shipped `Where`/`Select`/`AsNoTracking`/`AsQueryable`/`Reverse` fixtures do not isolate (`AsTracking`, `AsNoTrackingWithIdentityResolution`, `TagWith`, `TagWithCallSite`); a leftover-named `AsTracking` on an unrelated type stays quiet.
 
 ### ID: `LC005`
 ### Category: `Performance`
