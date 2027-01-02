@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Coverage tests pin leftover LC060 `IsLinqToObjectsIterator` names the shipped `Where`/`Select`/`OrderBy`/`Skip`/`Take`, coverage `SelectMany`/`Concat`/`ThenBy`/`Distinct`, and Empty/Range/Repeat/Append/Prepend/DefaultIfEmpty/TakeWhile/SkipWhile fixtures did not isolate, so dropping one entry from the name list now fails a test named after it: leftover `Union`, leftover `Intersect`, leftover `Except`, leftover `Reverse`, leftover `GroupBy`, leftover `Zip` and leftover `OrderByDescending`. A leftover-named `Union` on an unrelated type stays quiet. `DistinctBy` stays unpinned (later framework pin). No analyzer behavior change.
+
 - All 63 analyzers reuse their immutable diagnostic lists. Common namespace checks walk Roslyn symbols directly. LC012 and LC047 defer tracked-delete analysis until a candidate appears and scan source types in the current assembly. LC026 avoids scope lookup for calls already passing a token.
 
 - Build with the .NET 11 SDK and run tests and sample verification on .NET 8 through 11. The EF Core 11 sample expects EF1004 in place of LC051.
