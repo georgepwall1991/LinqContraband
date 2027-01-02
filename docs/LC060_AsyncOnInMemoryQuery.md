@@ -78,7 +78,7 @@ Replaces the awaited async call with its synchronous LINQ twin, dropping the `aw
 
 No fix is offered for `ForEachAsync`, `LoadAsync` and `AsAsyncEnumerable`, for a call that is not awaited where it is made (a task stored in a local or passed to `Task.WhenAll`), for the static call form `EntityFrameworkQueryableExtensions.ToListAsync(q)`, or for named arguments. The fixer compiles the result and offers nothing when the rewrite adds an error, or when it would leave an async method without an `await` (CS1998), which some builds treat as an error. Fix All applies each fix on its own, so fixing every call in a method that only awaits those calls can still leave CS1998 for you to resolve.
 
-Coverage pins leftover fixer twins that the shipped `ToList`/`ToArray`/`ToHashSet`/`ToDictionary`/`First`/`FirstOrDefault`/`SingleOrDefault`/`LastOrDefault`/`Count`/`LongCount`/`Any`/`All`/`Contains`/`Sum`/`Max` fixtures do not isolate (`SingleAsync`, `LastAsync`, `ElementAtAsync`/`ElementAtOrDefaultAsync`, `MinAsync`, `AverageAsync`). A leftover name on an unrelated queryable stays quiet. Does not restage leftover LC008 terminal or LC056 composer files.
+Coverage pins leftover fixer twins that the shipped `ToList`/`ToArray`/`ToHashSet`/`ToDictionary`/`First`/`FirstOrDefault`/`SingleOrDefault`/`LastOrDefault`/`Count`/`LongCount`/`Any`/`All`/`Contains`/`Sum`/`Max` fixtures do not isolate (`SingleAsync`, `LastAsync`, `ElementAtAsync`/`ElementAtOrDefaultAsync`, `MinAsync`, `AverageAsync`). Coverage also pins leftover LINQ to Objects iterator names the shipped `Where`/`Select`/`OrderBy`/`Skip`/`Take`, coverage `SelectMany`/`Concat`/`ThenBy`/`Distinct`, and Empty/Range/Repeat/Append/Prepend/DefaultIfEmpty/TakeWhile/SkipWhile fixtures do not isolate (`Union`, `Intersect`, `Except`, `Reverse`, `GroupBy`, `Zip`, `OrderByDescending`). A leftover-named `Union` on an unrelated type stays quiet. `DistinctBy` stays unpinned. Does not restage leftover LC008 terminal, leftover LC056 composer, or leftover LC060 fixer-twin files.
 
 ## Test Cases
 
@@ -94,6 +94,13 @@ var items = await list.SelectMany(_ => array).AsQueryable().ToListAsync(ct);
 var items = await list.Concat(array).AsQueryable().ToListAsync(ct);
 var items = await list.OrderBy(x => x.Id).ThenBy(x => x.Price).AsQueryable().ToListAsync(ct);
 var items = await list.Distinct().AsQueryable().ToListAsync(ct);
+var items = await list.Union(array).AsQueryable().ToListAsync(ct);
+var items = await list.Intersect(array).AsQueryable().ToListAsync(ct);
+var items = await list.Except(array).AsQueryable().ToListAsync(ct);
+var items = await sequence.Reverse().AsQueryable().ToListAsync(ct);
+var items = await list.GroupBy(x => x.Id).AsQueryable().ToListAsync(ct);
+var items = await list.Zip(array, (a, b) => a).AsQueryable().ToListAsync(ct);
+var items = await list.OrderByDescending(x => x.Id).AsQueryable().ToListAsync(ct);
 IList<Item> items = new List<Item>(); var result = await items.AsQueryable().ToListAsync(ct);
 var item = await list.AsQueryable().SingleAsync(ct);
 var last = await list.AsQueryable().OrderBy(x => x.Id).LastAsync(ct);
